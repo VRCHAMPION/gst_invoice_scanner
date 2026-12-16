@@ -14,7 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from database import init_db, ping_db
-from auth import ALLOWED_ORIGINS, csrf_allowed
+from auth import ALLOWED_ORIGINS, IS_PRODUCTION, csrf_allowed
 from routers import auth, companies, invoices, analytics, vendors
 from routers.invoices import limiter  # one shared limiter for the whole app
 from schemas import HealthResponse
@@ -45,8 +45,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="GST Invoice Scanner API",
     version=APP_VERSION,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -105,6 +106,6 @@ async def health_check():
 
 @app.get("/", tags=["system"])
 async def root():
-    return {"message": "GST Invoice Scanner API", "version": APP_VERSION, "docs": "/docs"}
+    return {"message": "GST Invoice Scanner API", "version": APP_VERSION, **({} if IS_PRODUCTION else {"docs": "/docs"})}
 
 
