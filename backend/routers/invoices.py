@@ -19,7 +19,10 @@ ocr_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
 from auth import get_current_user
 from database import get_db
-from models import Invoice, User, Vendor
+from models import Company, Invoice, User, Vendor
+from services.duplicates import find_duplicate
+from rules_parser import normalise_date
+from line_items import decimal_value
 from schemas import (
     ExportRequest,
     InvoiceListItem,
@@ -121,6 +124,7 @@ router = APIRouter(prefix="/api", tags=["invoices"])
 class DuplicateCheckRequest(BaseModel):
     invoice_number: str = Field(min_length=1)
     seller_gstin: Optional[str] = None
+    invoice_date: Optional[str] = None
     # The scan just processed: excluded so an invoice is never reported
     # as a duplicate of itself.
     job_id: Optional[str] = None
@@ -144,19 +148,8 @@ async def check_duplicate_invoice(
     if not current_user.company_id:
         raise HTTPException(status_code=400, detail="Please associate with a company first")
 
-    query = db.query(Invoice).filter(
-        Invoice.company_id == current_user.company_id,
-        Invoice.invoice_number == req.invoice_number,
-        Invoice.status != "FAILED",
-    )
-
-    if req.seller_gstin:
-        query = query.filter(Invoice.seller_gstin == req.seller_gstin.upper().strip())
-
-    if req.job_id:
-        query = query.filter(Invoice.job_id != req.job_id)
-
-    existing = query.first()
+    existing = find_duplicate(db, current_user.company_id, req.invoice_number,
+                              req.seller_gstin, req.invoice_date, exclude_job=req.job_id)
 
     if not existing:
         return DuplicateCheckResponse(is_duplicate=False)
@@ -281,13 +274,17 @@ async def keep_invoice(
         raise HTTPException(status_code=409, detail="No recoverable invoice to keep")
     for field in ("invoice_number", "invoice_date", "seller_name", "seller_gstin", "buyer_name",
                   "buyer_gstin", "subtotal", "cgst", "sgst", "igst", "total"):
-        setattr(invoice, field, raw.get(field))
+        value = raw.get(field)
+        setattr(invoice, field, decimal_value(value) if field in ("subtotal", "cgst", "sgst", "igst", "total") else value)
     raw["review_reason"] = reason
     raw["review_accepted"] = True
     raw["_user_accepted_duplicate"] = reason == "DUPLICATE"
     invoice.raw_json = raw
     invoice.status = "PENDING_REVIEW"
     db.commit()
+    from services.invoice_service import _create_or_update_vendor
+    _create_or_update_vendor(db, current_user.company_id, invoice.seller_gstin, invoice.seller_name)
+    invalidate_company_cache(current_user.company_id)
     return ScanStatusResponse(**{**raw, "id": str(invoice.id), "status": invoice.status,
         "is_duplicate": invoice.is_duplicate, "error_message": invoice.error_message,
         "health_score": calculate_health_score(raw)})
@@ -368,11 +365,9 @@ async def create_manual_invoice(
         if gstin and not GSTIN_REGEX.match(gstin.strip().upper()):
             raise HTTPException(status_code=422, detail=f"{label} GSTIN '{gstin}' is not a valid GSTIN format")
 
-    existing = db.query(Invoice).filter(
-        Invoice.company_id == current_user.company_id,
-        Invoice.invoice_number == req.invoice_number,
-        Invoice.status != "FAILED",
-    ).first()
+    db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
+    existing = find_duplicate(db, current_user.company_id, req.invoice_number,
+                              req.seller_gstin, req.invoice_date)
     if existing:
         raise HTTPException(
             status_code=409,
@@ -381,7 +376,7 @@ async def create_manual_invoice(
 
     raw = {
         "invoice_number": req.invoice_number,
-        "invoice_date": req.invoice_date,
+        "invoice_date": normalise_date(req.invoice_date) or req.invoice_date,
         "seller_name": req.seller_name,
         "seller_gstin": req.seller_gstin,
         "buyer_name": req.buyer_name,
@@ -396,7 +391,7 @@ async def create_manual_invoice(
         company_id=current_user.company_id,
         uploaded_by=current_user.id,
         invoice_number=req.invoice_number,
-        invoice_date=req.invoice_date,
+        invoice_date=raw["invoice_date"],
         seller_name=req.seller_name,
         seller_gstin=req.seller_gstin.upper() if req.seller_gstin else None,
         buyer_name=req.buyer_name,

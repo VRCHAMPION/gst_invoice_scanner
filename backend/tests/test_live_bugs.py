@@ -45,3 +45,61 @@ def test_omitted_header_igst_is_zero_for_intrastate(cgst, sgst, buyer):
     result = validate_mathematics(data)
     assert "Line sum igst" in result["passed"]
     assert not any("Line sum igst" in issue for issue in result["issues"])
+
+
+import asyncio
+import uuid
+import database
+from conftest import TestingSessionLocal
+from models import Invoice, Vendor
+from services import invoice_service
+from services.duplicates import find_duplicate
+from routers.invoices import keep_invoice, get_scan_status
+from routers.vendors import get_vendors
+from test_demo_regressions import _seed, sample_pdf
+import parser
+
+
+def test_live_duplicate_with_normalised_number_and_financial_year(monkeypatch):
+    monkeypatch.setenv("EXTERNAL_AI_ENABLED", "false")
+    monkeypatch.setattr(database, "SessionLocal", TestingSessionLocal)
+    extraction = parser.extract_invoice_data(sample_pdf(), "application/pdf")
+    extraction.update(parse_header(LIVE_TEXT))
+    monkeypatch.setattr(invoice_service, "extract_invoice_data", lambda *args: extraction.copy())
+    with TestingSessionLocal() as db:
+        company, user, original = _seed(db, None)
+        original.invoice_number = " sgd /24-25/1187 "
+        original.invoice_date = "15/12/2026"
+        original.seller_gstin = extraction["seller_gstin"]
+        original.status = "PENDING_REVIEW"
+        second = Invoice(job_id=uuid.uuid4().hex, company_id=company.id, uploaded_by=user.id,
+                         status="PROCESSING", raw_json={})
+        db.add(second)
+        db.commit()
+        job, iid, uid, cid = second.job_id, second.id, user.id, company.id
+        assert find_duplicate(db, cid, "SGD/24-25/1187", extraction["seller_gstin"], "2025-12-15") is None
+        assert find_duplicate(db, uuid.uuid4(), original.invoice_number, original.seller_gstin) is None
+        invoice_service.process_invoice_background(job, b"fixture", "application/pdf", uid, cid)
+        db.expire_all()
+        status = asyncio.run(get_scan_status(job, user, db))
+        assert status.status == "FAILED"
+        assert status.review_reason == "DUPLICATE"
+        assert status.invoice_number == "SGD/24-25/1187"
+        assert status.seller_name == "Shree Ganesh FMCG Distributors"
+        saved = asyncio.run(keep_invoice(str(iid), user, db))
+        assert saved.status == "PENDING_REVIEW"
+        assert len(saved.items) == 4
+
+
+def test_vendor_uses_valid_seller_gstin_and_hides_invalid_legacy():
+    with TestingSessionLocal() as db:
+        company, user, _ = _seed(db, None)
+        db.add(Vendor(company_id=company.id, gstin="27AABCS1429B1ZB", name="Legacy"))
+        db.commit()
+        invoice_service._create_or_update_vendor(db, company.id, "27aabcs1429b1zu", None)
+        invoice_service._create_or_update_vendor(db, company.id, "27AABCS1429B1ZU", "Correct seller")
+        vendors = asyncio.run(get_vendors(user, db))
+        assert len(vendors) == 1
+        assert vendors[0].gstin == "27AABCS1429B1ZU"
+        assert vendors[0].name == "Correct seller"
+        assert db.query(Vendor).filter_by(company_id=company.id).count() == 2

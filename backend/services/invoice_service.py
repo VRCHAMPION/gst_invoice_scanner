@@ -19,6 +19,7 @@ import httpx
 
 from parser import extract_invoice_data
 from validator import repair_gstin, validate_gstin
+from services.duplicates import find_duplicate
 
 log = structlog.get_logger()
 
@@ -128,10 +129,10 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
     """Create or update vendor record from invoice data."""
     from models import Vendor
     
-    if not seller_gstin or not seller_name or not validate_gstin(seller_gstin)['valid']:
+    seller_gstin = str(seller_gstin or "").upper().strip()
+    if not validate_gstin(seller_gstin)["valid"]:
         return
-    
-    seller_gstin = seller_gstin.upper().strip()
+    seller_name = (seller_name or "").strip()
     
     # Check if vendor exists
     vendor = db.query(Vendor).filter(
@@ -141,7 +142,7 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
     
     if vendor:
         # Update existing vendor name if it changed
-        if vendor.name != seller_name:
+        if seller_name and vendor.name != seller_name:
             vendor.name = seller_name
             db.commit()
     else:
@@ -149,7 +150,7 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
         vendor = Vendor(
             company_id=company_id,
             gstin=seller_gstin,
-            name=seller_name,
+            name=seller_name or seller_gstin,
             total_invoices=0,
             total_amount=0.0
         )
@@ -192,7 +193,7 @@ def process_invoice_background(
             return
 
         # Get company GSTIN for validation
-        company = db.query(Company).filter(Company.id == company_id).first()
+        company = db.query(Company).filter(Company.id == company_id).with_for_update().first()
         if not company:
             invoice.status = "FAILED"
             invoice.error_message = "Company not found"
@@ -221,33 +222,13 @@ def process_invoice_background(
             values = {key: (row.get(key) if key in ("serial_number", "description", "hsn_sac", "unit") else decimal_value(row.get(key))) for key in FIELDS}
             db.add(InvoiceItem(invoice_id=invoice.id, **values))
 
-        # Validate that either seller or buyer GSTIN matches company GSTIN
-        if company_gstin:
-            if seller_gstin != company_gstin and buyer_gstin != company_gstin:
-                log.warning("invoice_gstin_mismatch", job_id=job_id, company_gstin=company_gstin,
-                           seller_gstin=seller_gstin, buyer_gstin=buyer_gstin)
-                invoice.status = "FAILED"
-                invoice.error_message = "Workspace GSTIN matches neither invoice party. Correct the GSTIN or explicitly keep the invoice."
-                invoice.raw_json = {**data, "review_reason": "GSTIN_MISMATCH"}
-                db.commit()
-                return
-
-        # Check for duplicate invoice (by Invoice Number + Seller GSTIN)
+        # Check retained scans first, even when the workspace GSTIN differs.
         invoice_number = data.get("invoice_number")
-        data_seller_gstin = (data.get("seller_gstin") or "").upper().strip()
+        data_seller_gstin = seller_gstin
         if invoice_number:
-            dup_query = db.query(Invoice).filter(
-                Invoice.company_id == company_id,
-                Invoice.invoice_number == invoice_number,
-                Invoice.status != "FAILED",
-                Invoice.id != invoice.id
-            )
-            # If seller GSTIN is available, use composite key for stronger match
-            if data_seller_gstin:
-                dup_query = dup_query.filter(Invoice.seller_gstin == data_seller_gstin)
+            existing = find_duplicate(db, company_id, invoice_number, seller_gstin,
+                                      data.get("invoice_date"), exclude_id=invoice.id)
 
-            existing = dup_query.first()
-            
             if existing:
                 invoice.status = "FAILED"
                 invoice.is_duplicate = str(existing.id)
@@ -267,6 +248,13 @@ def process_invoice_background(
                 log.warning("invoice_duplicate", job_id=job_id, invoice_number=invoice_number,
                            seller_gstin=data_seller_gstin, original_id=str(existing.id))
                 return
+
+        if company_gstin and company_gstin not in (seller_gstin, buyer_gstin):
+            invoice.status = "FAILED"
+            invoice.error_message = "Workspace GSTIN matches neither invoice party. Correct the workspace GSTIN in Settings or explicitly keep the invoice."
+            invoice.raw_json = {**data, "review_reason": "GSTIN_MISMATCH"}
+            db.commit()
+            return
 
         invoice.status         = "PENDING_REVIEW"  # Changed from SUCCESS to PENDING_REVIEW
         invoice.raw_json       = data
