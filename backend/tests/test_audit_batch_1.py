@@ -239,3 +239,19 @@ def test_audit_018_malformed_export_items_return_422():
                 assert response.status_code == 422, response.text
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_audit_011_only_owner_sees_webhook_url():
+    import uuid, asyncio
+    from conftest import TestingSessionLocal
+    from models import Company, User
+    from routers.companies import get_my_companies
+    with TestingSessionLocal() as db:
+        suffix = uuid.uuid4().hex
+        company = Company(name="webhook-"+suffix, webhook_url="https://receiver.invalid/secret")
+        db.add(company); db.flush()
+        owner = User(email="o"+suffix+"@example.com", role="owner", company_id=company.id)
+        employee = User(email="e"+suffix+"@example.com", role="employee", company_id=company.id)
+        db.add_all([owner, employee]); db.commit()
+        assert asyncio.run(get_my_companies(owner, db))[0].webhook_url == company.webhook_url
+        assert asyncio.run(get_my_companies(employee, db))[0].webhook_url is None
