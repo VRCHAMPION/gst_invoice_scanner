@@ -190,7 +190,12 @@ async def scan_invoice(
     if file.size and file.size > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File size exceeds 10MB limit")
 
-    contents = await file.read()
+    contents = await file.read(10 * 1024 * 1024 + 1)
+    await file.close()
+    signatures = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
+    signature = signatures.get(file.content_type or "")
+    if not signature or not contents.startswith(signature):
+        raise HTTPException(status_code=415, detail="Unsupported or invalid file type")
     if len(contents) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Payload too large")
 

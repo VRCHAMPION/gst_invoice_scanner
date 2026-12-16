@@ -20,7 +20,7 @@ if not _GROQ_API_KEY:
     raise ValueError("GROQ_API_KEY environment variable is missing")
 _GROQ_API_KEY = _GROQ_API_KEY.strip()
 
-client = Groq(api_key=_GROQ_API_KEY)
+client = Groq(api_key=_GROQ_API_KEY, timeout=30.0, max_retries=0)
 log = structlog.get_logger()
 
 # Windows users: uncomment and set tesseract path if needed
@@ -50,31 +50,42 @@ def extract_raw_text(file_bytes: bytes, content_type: str) -> str:
     try:
         if "pdf" in content_type.lower():
             doc = fitz.open(stream=file_bytes, filetype="pdf")
+            if len(doc) > 10 or doc.needs_pass:
+                doc.close()
+                return "ERROR_EXTRACTION_FAILURE"
             # Process first page only to save memory
-            for page_num in range(min(1, len(doc))):
+            for page_num in range(min(10, len(doc))):
                 page = doc.load_page(page_num)
                 # Reduce DPI to 200 to save memory (was 300)
                 mat = fitz.Matrix(200 / 72, 200 / 72)
-                pix = page.get_pixmap(matrix=mat)
+                native = page.get_text("text")
+                if len(native.strip()) >= 40:
+                    text += native + "\n"
+                    continue
+                if page.rect.width * page.rect.height * (200 / 72) ** 2 > 16_000_000:
+                    return "ERROR_EXTRACTION_FAILURE"
+                pix = page.get_pixmap(matrix=mat, alpha=False)
                 img_bytes = pix.tobytes("png")
                 image = Image.open(io.BytesIO(img_bytes))
                 processed = preprocess_image(image)
-                text += pytesseract.image_to_string(processed) + "\n"
+                text += pytesseract.image_to_string(processed, timeout=30) + "\n"
                 # Clean up to free memory
                 del image, processed, pix
             doc.close()
         else:
             image = Image.open(io.BytesIO(file_bytes))
+            if image.width * image.height > 16_000_000:
+                return "ERROR_EXTRACTION_FAILURE"
             processed = preprocess_image(image)
-            text = pytesseract.image_to_string(processed)
+            text = pytesseract.image_to_string(processed, timeout=30)
             # Clean up
             del image, processed
         return text
     except fitz.FileDataError as e:
-        log.error("ocr_pdf_corrupt", error=str(e))
+        log.error("ocr_pdf_corrupt", error_type=type(e).__name__)
         return "ERROR_CORRUPT_FILE"
     except Exception as e:
-        log.error("ocr_failed", error=str(e))
+        log.error("ocr_failed", error_type=type(e).__name__)
         return "ERROR_EXTRACTION_FAILURE"
 
 
@@ -97,13 +108,13 @@ def _call_groq_with_retry(prompt: str, max_attempts: int = 3) -> str:
             if "rate_limit" in error_msg.lower() or "429" in error_msg:
                 if attempt < max_attempts - 1:
                     wait = delays[attempt]
-                    log.warning("groq_retry", attempt=attempt + 1, wait_seconds=wait, error=error_msg[:100])
+                    log.warning("groq_retry", attempt=attempt + 1, wait_seconds=wait)
                     time.sleep(wait)
                 else:
-                    log.error("groq_exhausted_retries", error=error_msg[:200])
+                    log.error("groq_exhausted_retries")
                     raise
             else:
-                log.error("groq_api_error", error=error_msg[:200], error_type=type(e).__name__)
+                log.error("groq_api_error", error_type=type(e).__name__)
                 raise
 
 
@@ -150,7 +161,7 @@ Output: {{"seller_name":"ABC Tech","seller_gstin":"27ABCDE1234F1Z5","buyer_name"
         end_idx = raw_json.rfind('}')
 
         if start_idx == -1 or end_idx == -1:
-            log.error("llm_no_json_found", response=raw_json[:200])
+            log.error("llm_no_json_found")
             raise ValueError("No JSON object found in response")
 
         cleaned_json = raw_json[start_idx:end_idx + 1]
@@ -163,11 +174,7 @@ Output: {{"seller_name":"ABC Tech","seller_gstin":"27ABCDE1234F1Z5","buyer_name"
         igst     = data.get("igst") or 0
         total    = data.get("total") or 0
 
-        # If taxes are all zero but total > subtotal, back-calculate assuming equal CGST+SGST split
-        if subtotal > 0 and total > subtotal and cgst == 0 and sgst == 0 and igst == 0:
-            tax_amount = round(total - subtotal, 2)
-            data["cgst"] = round(tax_amount / 2, 2)
-            data["sgst"] = round(tax_amount / 2, 2)
+        # Never invent a tax split when the place of supply is unknown.
 
         # Auto-calculate total when LLM failed to extract it
         if not data.get("total") and subtotal:
@@ -177,8 +184,8 @@ Output: {{"seller_name":"ABC Tech","seller_gstin":"27ABCDE1234F1Z5","buyer_name"
 
 
     except json.JSONDecodeError as e:
-        log.error("llm_json_decode_failed", error=str(e), raw_response=raw_json[:200] if 'raw_json' in locals() else "N/A")
+        log.error("llm_json_decode_failed", error_type=type(e).__name__)
         return {"status": "failed", "error": "Failed to parse OCR text into structured data."}
     except Exception as e:
-        log.error("llm_parse_failed", error=str(e), error_type=type(e).__name__)
+        log.error("llm_parse_failed", error_type=type(e).__name__)
         return {"status": "failed", "error": "Failed to parse invoice data."}
