@@ -16,6 +16,6 @@ jobs:
           python-version: '3.11'
       - run: pip install -r backend/requirements-dev.txt
       - run: python -m compileall -q backend
-      - run: pytest -q backend/tests/test_demo_regressions.py backend/tests/test_live_bugs.py
+      - run: pytest -q backend/tests/test_demo_regressions.py backend/tests/test_live_bugs.py backend/tests/test_audit_batch_1.py
       - run: |
           for file in frontend/js/*.js; do node --check "$file"; done
