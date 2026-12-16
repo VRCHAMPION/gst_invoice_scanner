@@ -506,6 +506,7 @@ async def retry_invoice(
 async def export_invoice(
     req: ExportRequest,
     current_user: User = Depends(get_current_user),
+    format: str = 'csv',
 ):
     """Export invoice data as CSV."""
     health = req.health_score
@@ -537,9 +538,26 @@ async def export_invoice(
         health_score_val,
     ])
 
+    from line_items import FIELDS
+    items = getattr(req, "items", None) or []
+    writer.writerow([])
+    writer.writerow(FIELDS)
+    for item in items:
+        writer.writerow([_csv_safe(item.get(k)) for k in FIELDS])
     output.seek(0)
     safe_number = re.sub(r"[^A-Za-z0-9._-]", "_", req.invoice_number or "export")[:80]
     filename = f"invoice_{safe_number}.csv"
+    if format == "xlsx":
+        from openpyxl import Workbook
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Invoice"
+        for row in csv.reader(output):
+            ws.append(row)
+        blob = io.BytesIO()
+        wb.save(blob)
+        blob.seek(0)
+        return StreamingResponse(blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="invoice_{safe_number}.xlsx"'})
 
     return StreamingResponse(
         iter([output.getvalue()]),

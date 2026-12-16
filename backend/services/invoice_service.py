@@ -171,7 +171,8 @@ def process_invoice_background(
     """
     from database import SessionLocal
     from sqlalchemy.exc import SQLAlchemyError
-    from models import Invoice, Company, User
+    from models import Invoice, Company, User, InvoiceItem
+    from line_items import FIELDS, decimal_value
 
     db = SessionLocal()
     try:
@@ -219,6 +220,9 @@ def process_invoice_background(
         invoice.igst           = data.get("igst")
         invoice.total          = data.get("total")
         invoice.raw_json = data
+        for row in data.get("items") or []:
+            values = {key: (row.get(key) if key in ("serial_number", "description", "hsn_sac", "unit") else decimal_value(row.get(key))) for key in FIELDS}
+            db.add(InvoiceItem(invoice_id=invoice.id, **values))
 
         # Validate that either seller or buyer GSTIN matches company GSTIN
         if company_gstin:

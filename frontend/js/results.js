@@ -326,16 +326,17 @@ function populateData(data) {
     if (data.items && data.items.length > 0) {
         data.items.forEach(item => {
             const row = document.createElement('tr');
-            row.innerHTML = `
-                <td style="font-weight: 600;">${esc((item.description || 'Item').toUpperCase())}</td>
-                <td class="data-font">${esc(item.quantity || 0)}</td>
-                <td class="data-font">${formatCurrency(item.rate)}</td>
-                <td class="data-font" style="color: var(--primary-accent); font-weight: 700;">${formatCurrency(item.amount)}</td>
-            `;
+            const values = [item.serial_number, item.description, item.hsn_sac, item.quantity, item.unit,
+                item.rate, item.discount, item.taxable_value ?? item.amount, item.gst_rate, item.cgst, item.sgst, item.igst, item.line_total];
+            values.forEach((value, index) => {
+                const cell = document.createElement('td');
+                cell.textContent = value == null ? '—' : ([5,6,7,9,10,11,12].includes(index) ? formatCurrency(value) : String(value));
+                row.appendChild(cell);
+            });
             tableBody.appendChild(row);
         });
     } else {
-        tableBody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">NO LINE ITEMS DETECTED</td></tr>';
+        tableBody.innerHTML = '<tr><td colspan="13" style="text-align: center; color: var(--text-muted);">NO LINE ITEMS DETECTED</td></tr>';
     }
 
     // Health Score
@@ -424,7 +425,8 @@ function setupActions(data) {
     if (exportBtn) {
         exportBtn.addEventListener('click', async () => {
             try {
-                const response = await apiFetch(getApiUrl('/api/export'), {
+                const excel = confirm('Download Excel (.xlsx)? Cancel for CSV.');
+                const response = await apiFetch(getApiUrl('/api/export' + (excel ? '?format=xlsx' : '')), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json'},
                     body: JSON.stringify(data)});
@@ -433,7 +435,7 @@ function setupActions(data) {
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `invoice_${data.invoice_number || 'export'}.csv`;
+                a.download = `invoice_${data.invoice_number || 'export'}.${excel ? 'xlsx' : 'csv'}`;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();

@@ -15,6 +15,7 @@ os.environ["OMP_NUM_THREADS"] = "1"
 from groq import Groq
 import pytesseract
 import fitz  # PyMuPDF
+from line_items import parse_table, complete_item_taxes, cluster_words, row_text
 _GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 if not _GROQ_API_KEY:
     raise ValueError("GROQ_API_KEY environment variable is missing")
@@ -44,48 +45,53 @@ def preprocess_image(image: Image.Image) -> Image.Image:
     return gray
 
 
-def extract_raw_text(file_bytes: bytes, content_type: str) -> str:
-    """Extract text from PDF or image using OCR."""
-    text = ""
+def _ocr_words(image):
+    if image.width * image.height > 16_000_000:
+        raise ValueError("Image too large")
+    processed = preprocess_image(image)
     try:
-        if "pdf" in content_type.lower():
-            doc = fitz.open(stream=file_bytes, filetype="pdf")
-            if len(doc) > 10 or doc.needs_pass:
-                doc.close()
-                return "ERROR_EXTRACTION_FAILURE"
-            # Process first page only to save memory
-            for page_num in range(min(10, len(doc))):
-                page = doc.load_page(page_num)
-                # Reduce DPI to 200 to save memory (was 300)
-                mat = fitz.Matrix(200 / 72, 200 / 72)
-                native = page.get_text("text")
-                if len(native.strip()) >= 40:
-                    text += native + "\n"
-                    continue
-                if page.rect.width * page.rect.height * (200 / 72) ** 2 > 16_000_000:
-                    return "ERROR_EXTRACTION_FAILURE"
-                pix = page.get_pixmap(matrix=mat, alpha=False)
-                img_bytes = pix.tobytes("png")
-                image = Image.open(io.BytesIO(img_bytes))
-                processed = preprocess_image(image)
-                text += pytesseract.image_to_string(processed, timeout=30) + "\n"
-                # Clean up to free memory
-                del image, processed, pix
-            doc.close()
-        else:
-            image = Image.open(io.BytesIO(file_bytes))
-            if image.width * image.height > 16_000_000:
-                return "ERROR_EXTRACTION_FAILURE"
-            processed = preprocess_image(image)
-            text = pytesseract.image_to_string(processed, timeout=30)
-            # Clean up
-            del image, processed
-        return text
-    except fitz.FileDataError as e:
-        log.error("ocr_pdf_corrupt", error_type=type(e).__name__)
+        d = pytesseract.image_to_data(processed, output_type=pytesseract.Output.DICT, timeout=30)
+        return [(x, y, x+w, y+h, t) for x,y,w,h,t in zip(
+            d["left"], d["top"], d["width"], d["height"], d["text"]) if t.strip()]
+    finally:
+        processed.close()
+
+
+def extract_document(file_bytes, content_type):
+    texts, items = [], []
+    columns = None
+    max_pages = max(1, min(50, int(os.getenv("MAX_PDF_PAGES", "10"))))
+    if "pdf" in content_type.lower():
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            if doc.needs_pass or len(doc) > max_pages:
+                raise ValueError("Encrypted PDF or page limit exceeded")
+            for page in doc:
+                words = page.get_text("words")
+                if sum(len(w[4]) for w in words) < 40:
+                    mat = fitz.Matrix(200/72, 200/72)
+                    if page.rect.width * page.rect.height * (200/72)**2 > 16_000_000:
+                        raise ValueError("PDF page too large")
+                    pix = page.get_pixmap(matrix=mat, alpha=False)
+                    with Image.open(io.BytesIO(pix.tobytes("png"))) as image:
+                        words = _ocr_words(image)
+                    columns = None
+                texts.extend(row_text(row) for row in cluster_words(words))
+                parsed, columns = parse_table(words, columns)
+                items.extend(parsed)
+    else:
+        with Image.open(io.BytesIO(file_bytes)) as image:
+            words = _ocr_words(image)
+        texts.extend(row_text(row) for row in cluster_words(words))
+        items, _ = parse_table(words)
+    return "\n".join(texts), items
+
+
+def extract_raw_text(file_bytes, content_type):
+    try:
+        return extract_document(file_bytes, content_type)[0]
+    except fitz.FileDataError:
         return "ERROR_CORRUPT_FILE"
-    except Exception as e:
-        log.error("ocr_failed", error_type=type(e).__name__)
+    except Exception:
         return "ERROR_EXTRACTION_FAILURE"
 
 
@@ -121,7 +127,11 @@ def _call_groq_with_retry(prompt: str, max_attempts: int = 3) -> str:
 def extract_invoice_data(file_bytes: bytes, content_type: str) -> dict:
     """Extract structured invoice data using OCR + LLM."""
     
-    raw_text = extract_raw_text(file_bytes, content_type)
+    try:
+        raw_text, items = extract_document(file_bytes, content_type)
+    except Exception as exc:
+        log.warning('document_extraction_failed', error_type=type(exc).__name__)
+        return {'status': 'failed', 'error': 'Invalid document or extraction limit exceeded.'}
 
     if raw_text == "ERROR_CORRUPT_FILE":
         return {"status": "failed", "error": "The uploaded PDF is corrupted or encrypted."}
@@ -180,6 +190,7 @@ Output: {{"seller_name":"ABC Tech","seller_gstin":"27ABCDE1234F1Z5","buyer_name"
         if not data.get("total") and subtotal:
             data["total"] = round(subtotal + cgst + sgst + igst, 2)
 
+        data['items'] = complete_item_taxes(items, data)
         return data
 
 
