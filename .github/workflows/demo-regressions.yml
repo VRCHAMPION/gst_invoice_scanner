@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [fix/audit-privacy-line-items]
+    branches: [main, fix/audit-privacy-line-items]
 permissions:
   contents: read
 jobs:
