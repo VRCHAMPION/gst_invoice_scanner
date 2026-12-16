@@ -402,6 +402,11 @@
             </table>
         </div>
         
+        <div style="display:flex;align-items:center;justify-content:center;gap:1rem;margin:1rem 0;">
+            <button type="button" id="previousPage" class="btn-outline" disabled>Previous</button>
+            <span id="pageIndicator" aria-live="polite">Page 0 of 0</span>
+            <button type="button" id="nextPage" class="btn-outline" disabled>Next</button>
+        </div>
         <div id="historyError" role="alert" style="display:none; padding:1rem; border:1px solid var(--border);"><span></span> <button type="button" class="btn btn-outline" onclick="fetchInvoices()">Retry</button></div>
         <div id="emptyState" class="empty-state animate-fade-up stagger-3" style="display: none;">
             No invoices found

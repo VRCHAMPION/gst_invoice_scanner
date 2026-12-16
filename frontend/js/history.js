@@ -27,6 +27,8 @@ function showHistoryError(message) {
 }
 
 let historyRequest = 0;
+let currentPage = 1, totalPages = 0, serverTotal = 0;
+let activeParams = null;
 
 async function fetchVendors() {
     try {
@@ -60,7 +62,7 @@ function populateVendorDropdown() {
     });
 }
 
-async function fetchInvoices() {
+async function fetchInvoices(page = 1) {
     const requestId = ++historyRequest;
     document.getElementById('historyError').style.display = 'none';
     const skeletonState = document.getElementById('skeletonState');
@@ -105,8 +107,10 @@ async function fetchInvoices() {
             params.append('amount_max', amountMax);
         }
         
-        // Set high limit to get all results for client-side operations
-        params.append('limit', '1000');
+        params.set('limit', '50');
+        params.set('page', String(page));
+        params.set('sort', sortCol);
+        params.set('descending', String(sortDesc));
         
         const url = getApiUrl('/api/invoices') + '?' + params.toString();
         const response = await apiFetch(url, {cache:'no-store'});
@@ -124,7 +128,15 @@ async function fetchInvoices() {
         });
         
         filteredInvoices = [...allInvoices];
-        updateStats(payload.total !== undefined ? payload.total : allInvoices.length);
+        currentPage = payload.page;
+        totalPages = payload.pages;
+        serverTotal = payload.total;
+        activeParams = new URLSearchParams(params);
+        if (currentPage > totalPages && totalPages > 0) return fetchInvoices(totalPages);
+        updateStats(payload);
+        document.getElementById('pageIndicator').textContent = `Page ${totalPages ? currentPage : 0} of ${totalPages}`;
+        document.getElementById('previousPage').disabled = currentPage <= 1;
+        document.getElementById('nextPage').disabled = currentPage >= totalPages;
 
         // Hide skeleton, show real table
         if (skeletonState) skeletonState.style.display = 'none';
@@ -137,15 +149,15 @@ async function fetchInvoices() {
     }
 }
 
-function updateStats(trueTotal) {
+function updateStats(payload) {
     const statTotal = document.getElementById('statTotal');
     const statSuccess = document.getElementById('statSuccess');
     const statFailed = document.getElementById('statFailed');
     
     // We use the absolute total from DB pagination if available
-    const total = trueTotal !== undefined ? trueTotal : allInvoices.length;
-    const failedCount = allInvoices.filter(i => i.status === 'FAILED').length;
-    const successCount = allInvoices.filter(i => ['SUCCESS', 'APPROVED', 'PENDING_REVIEW'].includes(i.status)).length;
+    const total = payload.total;
+    const failedCount = payload.failed_count;
+    const successCount = payload.success_count;
     
     statTotal.textContent = total;
     statFailed.textContent = failedCount;
@@ -161,7 +173,7 @@ function renderTable() {
     const tableEl = document.getElementById('historyTable');
     
     tbody.innerHTML = '';
-    recordCount.textContent = filteredInvoices.length;
+    recordCount.textContent = serverTotal;
 
     if (filteredInvoices.length === 0) {
         tableEl.style.display = 'none';
@@ -171,21 +183,6 @@ function renderTable() {
 
     tableEl.style.display = 'table';
     emptyState.style.display = 'none';
-
-    // Apply Sorting
-    filteredInvoices.sort((a, b) => {
-        let valA = a[sortCol];
-        let valB = b[sortCol];
-        
-        if (sortCol === 'total') {
-            valA = parseFloat(valA);
-            valB = parseFloat(valB);
-        }
-
-        if (valA < valB) return sortDesc ? 1 : -1;
-        if (valA > valB) return sortDesc ? -1 : 1;
-        return 0;
-    });
 
     filteredInvoices.forEach(inv => {
         const row = document.createElement('tr');
@@ -239,11 +236,7 @@ function renderTable() {
                     throw new Error(err.detail || 'Failed to delete invoice');
                 }
                 
-                // Remove from local arrays
-                allInvoices = allInvoices.filter(i => i.id !== inv.id);
-                filteredInvoices = filteredInvoices.filter(i => i.id !== inv.id);
-                updateStats();
-                renderTable();
+                await fetchInvoices(currentPage);
             } catch (error) {
                 alert('ERROR DELETING INVOICE: ' + error.message);
             }
@@ -254,6 +247,8 @@ function renderTable() {
 }
 
 function setupFilters() {
+    document.getElementById('previousPage').addEventListener('click', () => fetchInvoices(currentPage - 1));
+    document.getElementById('nextPage').addEventListener('click', () => fetchInvoices(currentPage + 1));
     const input = document.getElementById('searchInput');
     const statusFilter = document.getElementById('statusFilter');
     const vendorFilter = document.getElementById('vendorFilter');
@@ -323,27 +318,44 @@ function setupSorting() {
             headers.forEach(h => h.querySelector('.sort-icon').textContent = '▼');
             header.querySelector('.sort-icon').textContent = sortDesc ? '▼' : '▲';
             
-            renderTable();
+            fetchInvoices();
         });
     });
+}
+
+async function fetchAllMatching(params, expectedTotal) {
+    const result = new Map();
+    const query = new URLSearchParams(params);
+    query.set('limit', '200');
+    for (let page = 1; page <= Math.ceil(expectedTotal / 200); page++) {
+        query.set('page', String(page));
+        const response = await apiFetch(getApiUrl('/api/invoices') + '?' + query.toString());
+        if (!response.ok) throw new Error('Could not export page ' + page);
+        const data = await response.json();
+        if (data.total !== expectedTotal) throw new Error('History changed; refresh and retry export.');
+        for (const item of data.items) result.set(item.id, item);
+    }
+    if (result.size !== expectedTotal) throw new Error('History changed; refresh and retry export.');
+    return [...result.values()];
 }
 
 function setupBulkExport() {
     const bulkExportBtn = document.getElementById('bulkExportBtn');
     
     bulkExportBtn.addEventListener('click', async () => {
-        if (filteredInvoices.length === 0) {
+        if (!serverTotal || !activeParams) {
             alert('NO INVOICES TO EXPORT');
             return;
         }
 
-        const confirmed = confirm(`Export ${filteredInvoices.length} invoice(s) to CSV?`);
+        const confirmed = confirm(`Export all ${serverTotal} matching invoice(s) to CSV?`);
         if (!confirmed) return;
 
         bulkExportBtn.disabled = true;
         bulkExportBtn.textContent = 'Exporting...';
 
         try {
+            const records = await fetchAllMatching(activeParams, serverTotal);
             // Create CSV content
             const csvRows = [];
             
@@ -366,7 +378,7 @@ function setupBulkExport() {
             ].join(','));
 
             // Data rows
-            filteredInvoices.forEach(inv => {
+            records.forEach(inv => {
                 const row = [
                     inv.id || '',
                     csvCell(inv.invoice_number),

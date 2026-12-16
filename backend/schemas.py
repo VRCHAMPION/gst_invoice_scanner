@@ -208,6 +208,8 @@ class PaginatedInvoices(BaseModel):
     total: int
     page: int
     pages: int
+    failed_count: int = 0
+    success_count: int = 0
 
 
 class ScanJobResponse(BaseModel):

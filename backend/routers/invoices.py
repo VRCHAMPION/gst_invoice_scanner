@@ -322,6 +322,8 @@ async def get_invoices(
     vendor: Optional[str] = None,
     amount_min: Optional[Decimal] = None,
     amount_max: Optional[Decimal] = None,
+    sort: str = 'created_at',
+    descending: bool = True,
 ):
     """Get paginated invoice list with search and filters."""
     if not current_user.company_id:
@@ -359,12 +361,21 @@ async def get_invoices(
     if amount_max is not None:
         base = base.filter(Invoice.total <= amount_max)
 
-    total = base.count()
-    invoices = base.order_by(Invoice.created_at.desc()).offset(offset).limit(limit).all()
+    from sqlalchemy import func
+    counts = dict(base.with_entities(Invoice.status, func.count(Invoice.id)).group_by(Invoice.status).all())
+    total = sum(counts.values())
+    columns = {key: getattr(Invoice, key) for key in ("id", "seller_name", "total", "status", "invoice_date", "created_at")}
+    if sort not in columns:
+        raise HTTPException(status_code=422, detail="Invalid sort column")
+    column = columns[sort]
+    order = column.desc() if descending else column.asc()
+    invoices = base.order_by(order, Invoice.id.desc()).offset(offset).limit(limit).all()
 
     return PaginatedInvoices(
         items=[InvoiceListItem.model_validate(inv) for inv in invoices],
         total=total,
+        failed_count=counts.get('FAILED', 0),
+        success_count=sum(counts.get(s, 0) for s in ('SUCCESS', 'APPROVED', 'PENDING_REVIEW')),
         page=page,
         pages=ceil(total / limit) if total > 0 else 0,
     )

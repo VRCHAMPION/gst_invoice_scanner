@@ -184,3 +184,34 @@ const ctx=vm.createContext({window:{authReady},document:{addEventListener:(e,f)=
 vm.runInContext(fs.readFileSync('frontend/js/page-onboarding.js','utf8'),ctx);
 (async()=>{const task=init();await Promise.resolve();assert.deepStrictEqual(active,[]);resolve({role:'owner'});await task;assert.deepStrictEqual(active,['ownerView']);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_audit_008_history_server_counts_and_pagination():
+    import uuid, asyncio
+    from conftest import TestingSessionLocal
+    from models import Company, User, Invoice
+    from routers.invoices import get_invoices
+    with TestingSessionLocal() as db:
+        suffix = uuid.uuid4().hex
+        company = Company(name="history-" + suffix)
+        db.add(company); db.flush()
+        user = User(email=suffix+"@example.com", role="owner", company_id=company.id)
+        db.add(user); db.flush()
+        db.add_all([Invoice(company_id=company.id, uploaded_by=user.id, status="FAILED" if i < 10 else "APPROVED") for i in range(250)])
+        db.commit()
+        first = asyncio.run(get_invoices(user, db, page=1, limit=200))
+        second = asyncio.run(get_invoices(user, db, page=2, limit=200))
+        assert first.total == second.total == 250
+        assert first.failed_count == 10 and first.success_count == 240
+        assert len(first.items) == 200 and len(second.items) == 50
+        assert not ({i.id for i in first.items} & {i.id for i in second.items})
+
+
+def test_audit_008_bulk_export_fetches_all_pages():
+    from test_live_bugs import _node
+    _node(r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');let calls=[];
+const ctx=vm.createContext({document:{addEventListener(){}},URLSearchParams,getApiUrl:p=>p,apiFetch:async url=>{const p=Number(new URL('https://test.invalid'+url).searchParams.get('page'));calls.push(p);return {ok:true,json:async()=>({total:250,items:Array.from({length:p===1?200:50},(_,i)=>({id:(p-1)*200+i}))})}}});
+vm.runInContext(fs.readFileSync('frontend/js/history.js','utf8'),ctx);
+(async()=>{assert.strictEqual((await ctx.fetchAllMatching(new URLSearchParams(),250)).length,250);assert.deepStrictEqual(calls,[1,2]);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
