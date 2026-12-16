@@ -18,7 +18,7 @@ import structlog
 import httpx
 
 from parser import extract_invoice_data
-from validator import repair_gstin
+from validator import repair_gstin, validate_gstin
 
 log = structlog.get_logger()
 
@@ -128,7 +128,7 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
     """Create or update vendor record from invoice data."""
     from models import Vendor
     
-    if not seller_gstin or not seller_name:
+    if not seller_gstin or not seller_name or not validate_gstin(seller_gstin)['valid']:
         return
     
     seller_gstin = seller_gstin.upper().strip()

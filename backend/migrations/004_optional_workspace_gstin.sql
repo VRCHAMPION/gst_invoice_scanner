@@ -1,0 +1,3 @@
+BEGIN;
+ALTER TABLE public.companies ALTER COLUMN gstin DROP NOT NULL;
+COMMIT;

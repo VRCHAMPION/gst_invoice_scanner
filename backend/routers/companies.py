@@ -37,7 +37,7 @@ async def create_company(
     if current_user.company_id:
         raise HTTPException(status_code=400, detail="User already belongs to a company")
 
-    existing = db.query(Company).filter(Company.gstin == req.gstin).first()
+    existing = db.query(Company).filter(Company.gstin == req.gstin).first() if req.gstin else None
     if existing:
         raise HTTPException(status_code=400, detail="GSTIN already registered")
 

@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from validator import GSTIN_REGEX
+from validator import GSTIN_REGEX, validate_gstin
 
 # ── Shared validators ─────────────────────────────────────────────────
 
@@ -24,6 +24,8 @@ def _validate_gstin_field(v: str) -> str:
     state_code = int(v[:2])
     if state_code < 1 or state_code > 37:
         raise ValueError(f"Invalid GSTIN state code: {v[:2]}")
+    if not validate_gstin(v)["valid"]:
+        raise ValueError("Invalid GSTIN checksum")
     return v
 
 
@@ -72,12 +74,12 @@ class MessageResponse(BaseModel):
 
 class CompanyCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
-    gstin: str = Field(min_length=15, max_length=15)
+    gstin: Optional[str] = Field(default=None, max_length=15)
 
     @field_validator("gstin")
     @classmethod
-    def gstin_format(cls, v: str) -> str:
-        return _validate_gstin_field(v)
+    def gstin_format(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_gstin_field(v) if v and v.strip() else None
 
 
 class JoinCompanyRequest(BaseModel):
@@ -97,7 +99,7 @@ class InviteUserRequest(BaseModel):
 class CompanyOut(BaseModel):
     id: uuid.UUID
     name: str
-    gstin: str
+    gstin: Optional[str] = None
     owner_id: Optional[uuid.UUID] = None
     employee_count: Optional[int] = None
     webhook_url: Optional[str] = None

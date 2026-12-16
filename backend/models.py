@@ -42,7 +42,7 @@ class Company(Base):
 
     id          = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name        = Column(String, unique=True, nullable=False)
-    gstin       = Column(String, nullable=False)
+    gstin       = Column(String, nullable=True)
     owner_id    = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     webhook_url = Column(String, nullable=True)
     created_at  = Column(DateTime, default=datetime.datetime.utcnow)
