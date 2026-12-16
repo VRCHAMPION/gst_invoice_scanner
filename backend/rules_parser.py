@@ -1,11 +1,25 @@
 """Local-first header parsing and conservative token-only AI fallback."""
 import re
+from datetime import datetime
 from line_items import decimal_value
 
 FIELDS = ("seller_name", "seller_gstin", "buyer_name", "buyer_gstin",
           "invoice_number", "invoice_date", "subtotal", "cgst", "sgst", "igst", "total")
 GSTIN = re.compile(r"\b[0-9A-Z]{15}\b", re.I)
-DATE = re.compile(r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2})\b")
+DATE = re.compile(r"(?<![\w/.-])(?:invoice\s+)?date\s*[:\-]?\s*(\d{1,2}(?:-\d{1,2}-|/\d{1,2}/|\.\d{1,2}\.)\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{4}-\d{2}-\d{2})(?![\w/.-])", re.I)
+HEADING = re.compile(r"^(?:(?:tax\s+)?invoice|original(?:\s+for\s+recipient)?|duplicate(?:\s+for\s+transporter)?|triplicate(?:\s+for\s+supplier)?|goods and services tax invoice|seller details|supplier details|bill from)\s*[:\-]?$", re.I)
+DATE_FORMATS = ("%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y", "%Y-%m-%d")
+
+
+def normalise_date(value):
+    if not value:
+        return None
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(str(value).strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
 AMOUNT = re.compile(r"(?<![\w.])(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,4})?(?![\w.%])")
 ANCHORS = {
     "subtotal": r"(?:taxable\s+(?:value|amount)(?:\s*\(subtotal\))?|sub\s*total|net\s+taxable)",
@@ -38,6 +52,15 @@ def parse_header(text):
     result = dict.fromkeys(FIELDS)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     role = None
+    # Unlabelled supplier masthead: first non-heading line before first GSTIN.
+    for line in lines:
+        if GST_LABEL.search(line) or BUYER.match(line):
+            break
+        if HEADING.fullmatch(line) or re.search(r"\b(?:invoice\s*(?:no|number|date)|date|phone|email|address)\s*[:#]", line, re.I):
+            continue
+        if "|" not in line and not SELLER.match(line):
+            result["seller_name"] = line.split(",", 1)[0].strip()
+            break
     for line in lines:
         # Columns emitted as pipe-separated blocks for side-by-side parties.
         parts = [p.strip() for p in line.split(" | ")]
@@ -46,7 +69,7 @@ def parse_header(text):
             for who, part, pat in (("seller", parts[0], SELLER), ("buyer", parts[1], BUYER)):
                 name = pat.match(part).group(1).strip()
                 if name:
-                    result[who+"_name"] = name
+                    result[who+"_name"] = name.split(",", 1)[0].strip() if who == "buyer" else name
             continue
         if role == "both" and len(parts) == 2:
             for who, part in zip(("seller", "buyer"), parts):
@@ -61,21 +84,23 @@ def parse_header(text):
                 role = who
                 name = m.group(1).strip()
                 if name and not GST_LABEL.search(name):
-                    result[who+"_name"] = name
+                    result[who+"_name"] = name.split(",", 1)[0].strip() if who == "buyer" else name
                 break
         else:
             m = GST_LABEL.search(line)
             if m and role in ("seller", "buyer"):
                 result[role+"_gstin"] = m.group(1).upper()
+            elif m and role is None and not result["seller_gstin"]:
+                result["seller_gstin"] = m.group(1).upper()
             elif role in ("seller", "buyer") and not result[role+"_name"] and not re.search(r"GSTIN|address|phone|invoice|HSN|taxable|date", line, re.I):
                 result[role+"_name"] = line
         match = re.search(r"\b(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number))\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/_\-]*)", line, re.I)
         if match:
             result["invoice_number"] = match.group(1)
-        if re.search(r"\b(?:invoice\s+date|date)\s*[:\-]?", line, re.I):
-            dates = DATE.findall(line)
-            if dates:
-                result["invoice_date"] = dates[0]
+        if not result["invoice_date"]:
+            match = DATE.search(line)
+            if match:
+                result["invoice_date"] = normalise_date(match.group(1))
         for key, anchor in ANCHORS.items():
             val = _amount(line.replace(" | ", " "), anchor)
             if val is not None:

@@ -191,20 +191,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 const result = await pollJobStatusSync(data.job_id);
                 
                 if (result.status === 'PENDING_REVIEW' || result.status === 'APPROVED' || result.status === 'SUCCESS' || result.status === 'COMPLETED') {
-                    // Check for duplicate after successful extraction
-                    const dupInfo = await checkDuplicateFromResult(result, data.job_id);
-                    if (dupInfo && dupInfo.is_duplicate) {
-                        result._duplicate_info = dupInfo;
-                    }
                     item.status = 'success';
                     item.result = result;
                     results.push(result);
                 } else if (result.is_duplicate || result.review_reason === 'GSTIN_MISMATCH') {
                     // Backend already detected duplicate during processing
                     overlay.style.display = 'none';
-                    const userChoice = result.review_reason === 'GSTIN_MISMATCH'
-                        ? (confirm(`${result.error_message || 'Workspace GSTIN mismatch'}\nKeep for review and correction?`) ? 'keep' : 'discard')
-                        : await showDuplicateAlert(item.file.name, result);
+                    const userChoice = await showReviewAlert(item.file.name, result);
                     overlay.style.display = 'flex';
 
                     if (userChoice === 'keep') {
@@ -216,7 +209,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         item.result = persisted;
                         results.push(persisted);
                     } else {
-                        // User chose to discard
+                        // User chose to discard the recoverable record.
+                        const discarded = await apiFetch(getApiUrl(`/api/invoices/${result.id}/retry`), {method:'POST'});
+                        if (!discarded.ok) throw new Error('Could not discard invoice; check History.');
                         item.status = 'failed';
                         item.discarded = true;
                         item.error = 'Discarded by user';
@@ -257,33 +252,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     /**
-     * Check if a completed scan result is a duplicate by calling the backend endpoint.
-     */
-    async function checkDuplicateFromResult(result, jobId) {
-        if (!result.invoice_number) return null;
-        try {
-            const res = await apiFetch(getApiUrl('/api/invoices/check-duplicate'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    invoice_number: result.invoice_number,
-                    seller_gstin: result.seller_gstin || null,
-                    job_id: jobId || null})});
-            if (!res.ok) return null;
-            return await res.json();
-        } catch {
-            return null;
-        }
-    }
-
-    /**
      * Show a styled duplicate warning modal and return 'keep' or 'discard'.
      */
-    function showDuplicateAlert(fileName, result) {
+    function showReviewAlert(fileName, result) {
+        const mismatch = result.review_reason === 'GSTIN_MISMATCH';
         return new Promise((resolve) => {
             // Create modal overlay
             const modal = document.createElement('div');
             modal.id = 'duplicateModal';
+            modal.setAttribute('role', 'dialog');
+            modal.setAttribute('aria-modal', 'true');
+            modal.setAttribute('aria-label', mismatch ? 'Workspace GSTIN mismatch' : 'Duplicate invoice detected');
             modal.style.cssText = `
                 position: fixed; top: 0; left: 0; right: 0; bottom: 0;
                 background: rgba(0,0,0,0.6); backdrop-filter: blur(6px);
@@ -311,7 +290,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         ">⚠️</div>
                         <div>
                             <h2 style="font-size: 1.4rem; font-weight: 800; color: #dc2626; margin: 0; line-height: 1.2;">
-                                Duplicate Invoice Detected
+                                ${mismatch ? 'Workspace GSTIN Mismatch' : 'Duplicate Invoice Detected'}
                             </h2>
                             <p style="font-size: 0.8rem; color: #888; margin-top: 4px; font-family: monospace;">
                                 ${esc(fileName)}
@@ -349,7 +328,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
 
                     <p style="font-size: 0.85rem; color: #666; margin-bottom: 1.5rem; line-height: 1.5;">
-                        This invoice looks like a duplicate. <strong>Are you sure you want to keep it?</strong>
+                        ${mismatch ? 'You can correct the workspace GSTIN in Settings, or retain this invoice for review.' : 'This invoice looks like a duplicate.'} <strong>Are you sure you want to keep it?</strong>
                     </p>
 
                     <div style="display: flex; gap: 0.8rem;">
@@ -462,7 +441,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (st === 'SUCCESS')    pillClass = 'st-success';
                 else if (st === 'FAILED') pillClass = 'st-failed';
 
-                const fileName = inv.seller_name ? `${inv.seller_name}_${inv.invoice_number || inv.id}` : `SCAN_DATA_${inv.id}`;
+                const fileName = inv.original_filename || inv.invoice_number || inv.seller_name || "Filename unavailable (legacy scan)";
                 
                 const itemHTML = `
                     <div class="recent-item">

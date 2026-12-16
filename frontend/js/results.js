@@ -383,7 +383,7 @@ function populateData(data) {
 // ── Actions ──────────────────────────────────────────────────────────
 function setupActions(data) {
     // Clone to clear old listeners
-    ['exportBtn', 'whatsappBtn', 'approveBtn', 'rejectBtn'].forEach(id => {
+    ['exportExcelBtn', 'exportCsvBtn', 'whatsappBtn', 'approveBtn', 'rejectBtn'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
         const clone = el.cloneNode(true);
@@ -428,12 +428,12 @@ function setupActions(data) {
         });
     }
 
-    const exportBtn = document.getElementById('exportBtn');
-    if (exportBtn) {
+    for (const [id, format] of [['exportExcelBtn', 'xlsx'], ['exportCsvBtn', 'csv']]) {
+        const exportBtn = document.getElementById(id);
+        if (!exportBtn) continue;
         exportBtn.addEventListener('click', async () => {
             try {
-                const excel = confirm('Download Excel (.xlsx)? Cancel for CSV.');
-                const response = await apiFetch(getApiUrl('/api/export' + (excel ? '?format=xlsx' : '')), {
+                const response = await apiFetch(getApiUrl('/api/export?format=' + format), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json'},
                     body: JSON.stringify(data)});
@@ -442,7 +442,7 @@ function setupActions(data) {
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `invoice_${data.invoice_number || 'export'}.${excel ? 'xlsx' : 'csv'}`;
+                a.download = `invoice_${String(data.invoice_number || 'export').replace(/[^A-Za-z0-9._-]/g, '_')}.${format}`;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();

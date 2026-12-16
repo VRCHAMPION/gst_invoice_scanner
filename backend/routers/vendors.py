@@ -13,6 +13,7 @@ from auth import get_current_user
 from database import get_db
 from models import Invoice, User, Vendor
 from schemas import VendorOut, VendorDetailOut
+from validator import validate_gstin
 
 
 def _get_authorized_vendor(vendor_id: str, current_user: User, db: Session) -> Vendor:
@@ -91,7 +92,8 @@ async def get_vendors(
         return []
     
     # Recalculate vendor stats from approved invoices
-    vendors = db.query(Vendor).filter(Vendor.company_id == current_user.company_id).all()
+    vendors = [v for v in db.query(Vendor).filter(Vendor.company_id == current_user.company_id).all()
+               if validate_gstin(v.gstin)['valid']]
     
     for vendor in vendors:
         stats = _get_vendor_stats(vendor.gstin, current_user.company_id, db)

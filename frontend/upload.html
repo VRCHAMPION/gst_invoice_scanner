@@ -667,6 +667,11 @@
             
             <form id="settingsForm">
                 <div class="form-group">
+                    <label class="form-label" for="settingsGstin">Workspace GSTIN (optional)</label>
+                    <input type="text" id="settingsGstin" class="form-input" maxlength="15" placeholder="Leave blank for a demo workspace" autocomplete="off">
+                    <small>Leave blank to disable workspace GSTIN matching. Invoice checksum checks still apply.</small>
+                </div>
+                <div class="form-group">
                     <label class="form-label" style="display:flex; justify-content:space-between;">
                         <span>Zapier / Webhook URL</span>
                         <span style="color:var(--blue); font-weight:normal; cursor:pointer;" onclick="window.open('https://zapier.com/apps/webhook/integrations', '_blank')">How to set up?</span>

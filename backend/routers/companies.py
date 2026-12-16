@@ -81,8 +81,14 @@ async def update_my_company(
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
 
-    if req.webhook_url is not None:
-        company.webhook_url = req.webhook_url if req.webhook_url.strip() else None
+    if current_user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only workspace owners can change settings")
+    if "gstin" in req.model_fields_set:
+        if req.gstin and db.query(Company).filter(Company.gstin == req.gstin, Company.id != company.id).first():
+            raise HTTPException(status_code=409, detail="GSTIN already registered")
+        company.gstin = req.gstin
+    if "webhook_url" in req.model_fields_set:
+        company.webhook_url = req.webhook_url.strip() if req.webhook_url and req.webhook_url.strip() else None
 
     db.commit()
     db.refresh(company)

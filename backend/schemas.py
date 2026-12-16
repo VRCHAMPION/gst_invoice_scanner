@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, field_serializer
 
 from validator import GSTIN_REGEX, validate_gstin
 
@@ -109,6 +109,13 @@ class CompanyOut(BaseModel):
 
 
 class CompanyUpdate(BaseModel):
+    gstin: Optional[str] = Field(None, max_length=32)
+
+    @field_validator("gstin")
+    @classmethod
+    def optional_gstin(cls, v):
+        return _validate_gstin_field(v) if v and v.strip() else None
+
     webhook_url: Optional[str] = Field(None, max_length=1000)
 
     @field_validator("webhook_url")
@@ -169,6 +176,7 @@ class InvoiceListItem(BaseModel):
     """Lightweight invoice schema for list views — excludes raw_json."""
     id: uuid.UUID
     job_id: Optional[str] = None
+    original_filename: Optional[str] = None
     company_id: uuid.UUID
     uploaded_by: uuid.UUID
     invoice_number: Optional[str] = None
@@ -185,6 +193,12 @@ class InvoiceListItem(BaseModel):
     status: Optional[str] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None
+
+    @field_serializer("created_at", when_used="json")
+    def utc_created_at(self, value):
+        if value is None:
+            return None
+        return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).isoformat()
 
     model_config = {"from_attributes": True}
 
