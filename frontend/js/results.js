@@ -224,7 +224,7 @@ function populateData(data) {
         };
     }
     // Case 2: User accepted the duplicate and chose to keep it
-    else if (data._user_accepted_duplicate || data._duplicate_info) {
+    else if (data._user_accepted_duplicate || data._duplicate_info || data.is_duplicate) {
         const dupInfo = data._duplicate_info || {};
         duplicateWarningBanner.style.display = 'flex';
         duplicateWarningBanner.style.borderColor = 'var(--amber, #f59e0b)';

@@ -75,7 +75,7 @@ def _get_authorized_invoice(invoice_id: str, current_user: User, db: Session) ->
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid invoice ID format")
 
-    invoice = db.query(Invoice).filter(Invoice.id == invoice_uuid).first()
+    invoice = db.query(Invoice).filter(Invoice.id == invoice_uuid, Invoice.company_id == current_user.company_id).first()
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
@@ -226,7 +226,7 @@ async def get_scan_status(
     db: Session = Depends(get_db),
 ):
     """Check invoice processing status."""
-    invoice = db.query(Invoice).filter(Invoice.job_id == job_id).first()
+    invoice = db.query(Invoice).filter(Invoice.job_id == job_id, Invoice.company_id == current_user.company_id).first()
     if not invoice:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -236,7 +236,7 @@ async def get_scan_status(
     if invoice.status == "PROCESSING":
         return ScanStatusResponse(status="processing")
 
-    if invoice.status == "FAILED":
+    if invoice.status == "FAILED" and not (invoice.is_duplicate or (invoice.raw_json or {}).get("review_reason")):
         return ScanStatusResponse(
             status="failed",
             error=invoice.error_message or "Extraction failed",
@@ -251,8 +251,40 @@ async def get_scan_status(
     data["id"] = str(invoice.id)
     data["status"] = invoice.status
     data["is_duplicate"] = invoice.is_duplicate
+    data["error_message"] = invoice.error_message
+    data["error"] = invoice.error_message
     data["health_score"] = calculate_health_score(data)
     return ScanStatusResponse(**data)
+
+
+@router.post("/invoices/{invoice_id}/keep", response_model=ScanStatusResponse)
+async def keep_invoice(
+    invoice_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Explicitly retain a recoverable extraction; never invent an empty invoice."""
+    invoice = _get_authorized_invoice(invoice_id, current_user, db)
+    raw = dict(invoice.raw_json or {})
+    reason = raw.get("review_reason")
+    if not reason and invoice.is_duplicate:
+        reason = "DUPLICATE"
+    if not reason and (invoice.error_message or "").startswith("GSTIN Mismatch"):
+        reason = "GSTIN_MISMATCH"
+    if invoice.status != "FAILED" or reason not in ("DUPLICATE", "GSTIN_MISMATCH") or not raw.get("invoice_number"):
+        raise HTTPException(status_code=409, detail="No recoverable invoice to keep")
+    for field in ("invoice_number", "invoice_date", "seller_name", "seller_gstin", "buyer_name",
+                  "buyer_gstin", "subtotal", "cgst", "sgst", "igst", "total"):
+        setattr(invoice, field, raw.get(field))
+    raw["review_reason"] = reason
+    raw["review_accepted"] = True
+    raw["_user_accepted_duplicate"] = reason == "DUPLICATE"
+    invoice.raw_json = raw
+    invoice.status = "PENDING_REVIEW"
+    db.commit()
+    return ScanStatusResponse(**{**raw, "id": str(invoice.id), "status": invoice.status,
+        "is_duplicate": invoice.is_duplicate, "error_message": invoice.error_message,
+        "health_score": calculate_health_score(raw)})
 
 
 @router.get("/invoices", response_model=PaginatedInvoices)
@@ -273,7 +305,7 @@ async def get_invoices(
     if not current_user.company_id:
         return PaginatedInvoices(items=[], total=0, page=page, pages=0)
 
-    limit = min(limit, 200)
+    limit = max(1, min(limit, 200))
     page = max(page, 1)
     offset = (page - 1) * limit
 

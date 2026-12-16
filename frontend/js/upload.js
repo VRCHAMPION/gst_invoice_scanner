@@ -182,7 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                         body: formData
                 });
 
-                if (!response.ok) throw new Error(`UPLOAD FAILED`);
+                if (!response.ok) { const err = await response.json().catch(() => ({})); throw new Error(typeof err.detail === 'string' ? err.detail : `Upload failed (${response.status})`); }
 
                 const data = await response.json();
                 item.jobId = data.job_id;
@@ -199,30 +199,35 @@ document.addEventListener('DOMContentLoaded', () => {
                     item.status = 'success';
                     item.result = result;
                     results.push(result);
-                } else if (result.is_duplicate) {
+                } else if (result.is_duplicate || result.review_reason === 'GSTIN_MISMATCH') {
                     // Backend already detected duplicate during processing
                     overlay.style.display = 'none';
-                    const userChoice = await showDuplicateAlert(item.file.name, result);
+                    const userChoice = result.review_reason === 'GSTIN_MISMATCH'
+                        ? (confirm(`${result.error_message || 'Workspace GSTIN mismatch'}\nKeep for review and correction?`) ? 'keep' : 'discard')
+                        : await showDuplicateAlert(item.file.name, result);
                     overlay.style.display = 'flex';
 
                     if (userChoice === 'keep') {
                         // User chose to keep — mark result as a flagged duplicate but still show it
-                        result._user_accepted_duplicate = true;
-                        result.status = 'completed';
+                        const saved = await apiFetch(getApiUrl(`/api/invoices/${result.id}/keep`), { method: 'POST' });
+                        if (!saved.ok) throw new Error('Could not keep invoice. Open History to retry.');
+                        const persisted = await saved.json();
                         item.status = 'success';
-                        item.result = result;
-                        results.push(result);
+                        item.result = persisted;
+                        results.push(persisted);
                     } else {
                         // User chose to discard
                         item.status = 'failed';
                         item.discarded = true;
+                        item.error = 'Discarded by user';
                     }
                 } else {
                     item.status = 'failed';
+                    item.error = result.error || result.error_message || 'Processing failed';
                 }
 
             } catch (error) {
-                console.error('Processing error:', error);
+                item.error = error.message;
                 item.status = 'failed';
             }
 
@@ -246,7 +251,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 sessionStorage.setItem('lastScanResults', JSON.stringify(results));
                 window.location.href = 'results.html';
             } else {
-                alert('ALL UPLOADS FAILED OR WERE DISCARDED. PLEASE TRY AGAIN.');
+                alert(fileQueue.map(f => `${f.file.name}: ${f.discarded ? 'Discarded by user' : (f.error || 'Processing did not complete; check History')}`).join('\n'));
             }
         }, 1000);
     }
@@ -420,7 +425,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        return { status: 'FAILED', error: 'Timeout — invoice may still be processing. Check History page.' };
+        return { status: 'TIMEOUT', error: 'Timeout — invoice may still be processing. Check History page.' };
     }
 
     // Legacy single file support (kept for backward compatibility)

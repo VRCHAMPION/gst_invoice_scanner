@@ -207,14 +207,27 @@ def process_invoice_background(
         seller_gstin = (data.get("seller_gstin") or "").upper()
         buyer_gstin = (data.get("buyer_gstin") or "").upper()
 
+        invoice.invoice_number = data.get("invoice_number")
+        invoice.invoice_date   = data.get("invoice_date")
+        invoice.seller_name    = data.get("seller_name")
+        invoice.seller_gstin   = data.get("seller_gstin")
+        invoice.buyer_name     = data.get("buyer_name")
+        invoice.buyer_gstin    = data.get("buyer_gstin")
+        invoice.subtotal       = data.get("subtotal")
+        invoice.cgst           = data.get("cgst")
+        invoice.sgst           = data.get("sgst")
+        invoice.igst           = data.get("igst")
+        invoice.total          = data.get("total")
+        invoice.raw_json = data
+
         # Validate that either seller or buyer GSTIN matches company GSTIN
         if company_gstin:
             if seller_gstin != company_gstin and buyer_gstin != company_gstin:
                 log.warning("invoice_gstin_mismatch", job_id=job_id, company_gstin=company_gstin,
                            seller_gstin=seller_gstin, buyer_gstin=buyer_gstin)
                 invoice.status = "FAILED"
-                invoice.error_message = f"GSTIN Mismatch: Invoice GSTIN does not match Company GSTIN ({company_gstin})"
-                invoice.raw_json = data
+                invoice.error_message = "Workspace GSTIN matches neither invoice party. Correct the GSTIN or explicitly keep the invoice."
+                invoice.raw_json = {**data, "review_reason": "GSTIN_MISMATCH"}
                 db.commit()
                 return
 
@@ -248,23 +261,12 @@ def process_invoice_background(
                     f"was already uploaded on "
                     f"{existing.created_at.strftime('%Y-%m-%d %H:%M')} by {uploader_str}"
                 )
-                invoice.raw_json = data
+                invoice.raw_json = {**data, "review_reason": "DUPLICATE"}
                 db.commit()
                 log.warning("invoice_duplicate", job_id=job_id, invoice_number=invoice_number,
                            seller_gstin=data_seller_gstin, original_id=str(existing.id))
                 return
 
-        invoice.invoice_number = data.get("invoice_number")
-        invoice.invoice_date   = data.get("invoice_date")
-        invoice.seller_name    = data.get("seller_name")
-        invoice.seller_gstin   = data.get("seller_gstin")
-        invoice.buyer_name     = data.get("buyer_name")
-        invoice.buyer_gstin    = data.get("buyer_gstin")
-        invoice.subtotal       = data.get("subtotal")
-        invoice.cgst           = data.get("cgst")
-        invoice.sgst           = data.get("sgst")
-        invoice.igst           = data.get("igst")
-        invoice.total          = data.get("total")
         invoice.status         = "PENDING_REVIEW"  # Changed from SUCCESS to PENDING_REVIEW
         invoice.raw_json       = data
         db.commit()
@@ -275,17 +277,26 @@ def process_invoice_background(
         
         log.info("invoice_processed", job_id=job_id, status="pending_review")
 
-    except SQLAlchemyError as database_err:
-        log.error("invoice_database_error", job_id=job_id, error=str(database_err))
-        # Hard failure on DB errors, connection closed in finally block.
-    except Exception as e:
-        log.error("invoice_processing_failed", job_id=job_id, error=str(e))
+    except SQLAlchemyError:
+        db.rollback()
+        log.error("invoice_database_error", job_id=job_id)
         try:
             invoice = db.query(Invoice).filter(Invoice.job_id == job_id).first()
-            if invoice:
+            if invoice and invoice.status == "PROCESSING":
                 invoice.status = "FAILED"
-                invoice.error_message = str(e)
-                invoice.raw_json = {"error": str(e)}
+                invoice.error_message = "Database error during processing"
+                db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+    except Exception as e:
+        log.error("invoice_processing_failed", job_id=job_id, error_type=type(e).__name__)
+        db.rollback()
+        try:
+            invoice = db.query(Invoice).filter(Invoice.job_id == job_id).first()
+            if invoice and invoice.status == "PROCESSING":
+                invoice.status = "FAILED"
+                invoice.error_message = "Invoice processing failed"
+                invoice.raw_json = {"error": "PROCESSING_FAILED"}
                 db.commit()
         except SQLAlchemyError:
             db.rollback()
