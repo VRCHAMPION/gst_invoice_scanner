@@ -172,3 +172,15 @@ let calls=[];const ctx=vm.createContext({window:{authReady:Promise.resolve({comp
 vm.runInContext(fs.readFileSync('frontend/js/results.js','utf8'),ctx);
 (async()=>{assert.strictEqual((await ctx.loadResultData()).id,'new-id');assert.deepStrictEqual(calls,['/api/invoices/new-id']);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_audit_023_onboarding_waits_for_auth():
+    from test_live_bugs import _node
+    _node(r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+let resolve,init,active=[];const authReady=new Promise(r=>resolve=r);
+const element=id=>({classList:{add:x=>active.push(id),remove(){}},addEventListener(){}});
+const ctx=vm.createContext({window:{authReady},document:{addEventListener:(e,f)=>init=f,getElementById:element},sessionStorage:{getItem:()=>null}});
+vm.runInContext(fs.readFileSync('frontend/js/page-onboarding.js','utf8'),ctx);
+(async()=>{const task=init();await Promise.resolve();assert.deepStrictEqual(active,[]);resolve({role:'owner'});await task;assert.deepStrictEqual(active,['ownerView']);})().catch(e=>{console.error(e);process.exitCode=1});
+""")

@@ -1,5 +1,5 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const user = getCurrentUser();
+document.addEventListener('DOMContentLoaded', async () => {
+    const user = await window.authReady;
     if (!user) return;
 
     // Google sign-in users won't have intendedRole or a meaningful role from metadata,
