@@ -42,7 +42,7 @@ from schemas import (
     ScanJobResponse,
     ScanStatusResponse,
 )
-from services.invoice_service import process_invoice_background, trigger_webhook
+from services.invoice_service import process_invoice_background, trigger_webhook, _create_or_update_vendor
 from validator import calculate_health_score, GSTIN_REGEX
 from routers.analytics import invalidate_company_cache
 from slowapi import Limiter
@@ -511,15 +511,22 @@ async def update_invoice(
         )
 
     update_data = req.model_dump(exclude_unset=True)
+    for key in ("seller_gstin", "buyer_gstin"):
+        if key in update_data and update_data[key] is not None:
+            update_data[key] = update_data[key].strip().upper() or None
+    if "invoice_date" in update_data:
+        update_data["invoice_date"] = normalise_date(update_data["invoice_date"]) or update_data["invoice_date"]
     for field_name, value in update_data.items():
         setattr(invoice, field_name, value)
 
     raw = dict(invoice.raw_json or {})
-    raw.update(req.model_dump(mode="json", exclude_unset=True))
+    raw.update({key: str(value) if isinstance(value, Decimal) else value for key, value in update_data.items()})
     invoice.raw_json = raw
     invoice.manually_verified = "true"
     db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
     refresh_duplicate_flag(db, invoice)
+    if {'seller_gstin', 'seller_name'} & update_data.keys():
+        _create_or_update_vendor(db, invoice.company_id, invoice.seller_gstin, invoice.seller_name, commit=False)
 
     db.commit()
     return MessageResponse(message="Invoice updated successfully")
@@ -668,6 +675,7 @@ async def approve_invoice(
     invoice.approved_at = datetime.utcnow()
 
     if invoice.seller_gstin:
+        _create_or_update_vendor(db, invoice.company_id, invoice.seller_gstin, invoice.seller_name, commit=False)
         vendor = db.query(Vendor).filter(
             Vendor.company_id == current_user.company_id,
             Vendor.gstin == invoice.seller_gstin.upper()

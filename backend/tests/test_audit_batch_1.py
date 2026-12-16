@@ -255,3 +255,24 @@ def test_audit_011_only_owner_sees_webhook_url():
         db.add_all([owner, employee]); db.commit()
         assert asyncio.run(get_my_companies(owner, db))[0].webhook_url == company.webhook_url
         assert asyncio.run(get_my_companies(employee, db))[0].webhook_url is None
+
+
+def test_audit_022_edited_seller_creates_corrected_vendor():
+    import uuid, asyncio
+    from conftest import TestingSessionLocal
+    from models import Company, User, Invoice, Vendor
+    from routers.invoices import update_invoice, InvoiceUpdateRequest
+    with TestingSessionLocal() as db:
+        suffix = uuid.uuid4().hex
+        company = Company(name="seller-"+suffix)
+        db.add(company); db.flush()
+        user = User(email=suffix+"@example.com", role="owner", company_id=company.id)
+        db.add(user); db.flush()
+        invoice = Invoice(company_id=company.id, uploaded_by=user.id, status="PENDING_REVIEW", raw_json={},
+                          seller_gstin="27AABCU9603R1ZN", seller_name="Old")
+        db.add(invoice); db.commit()
+        asyncio.run(update_invoice(str(invoice.id), InvoiceUpdateRequest(seller_gstin="27aabcs1429b1zu", seller_name="Corrected"), user, db))
+        corrected = db.query(Vendor).filter_by(company_id=company.id, gstin="27AABCS1429B1ZU").one()
+        assert corrected.name == "Corrected"
+        assert invoice.seller_gstin == corrected.gstin
+        assert invoice.raw_json["seller_gstin"] == corrected.gstin
