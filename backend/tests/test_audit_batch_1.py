@@ -138,3 +138,27 @@ def test_audit_009_rechecks_duplicate_after_edit():
         edited.invoice_number = "ABC-3"
         assert refresh_duplicate_flag(db, edited) is None
         assert edited.is_duplicate is None
+
+
+def test_audit_006_itc_counts_only_inward_invoice_period():
+    import uuid
+    from datetime import date, datetime
+    from conftest import TestingSessionLocal
+    from models import Company, User, Invoice
+    from routers.analytics import _build_itc_summary
+    with TestingSessionLocal() as db:
+        suffix = uuid.uuid4().hex
+        company = Company(name="itc-" + suffix, gstin="27AABCU9603R1ZN")
+        db.add(company); db.flush()
+        user = User(email=suffix + "@example.com", role="owner", company_id=company.id)
+        db.add(user); db.flush()
+        vendor = "27AABCS1429B1ZU"
+        for seller, buyer, day, tax in ((vendor, company.gstin, "2026-12-03", 18),
+                (company.gstin, vendor, "2026-12-03", 90), (vendor, company.gstin, "2026-11-03", 9)):
+            db.add(Invoice(company_id=company.id, uploaded_by=user.id, status="APPROVED", seller_name="Vendor",
+                seller_gstin=seller, buyer_gstin=buyer, invoice_date=day, igst=tax, created_at=datetime(2026, 12, 17)))
+        db.commit()
+        result = _build_itc_summary(db, company.id, today=date(2026, 12, 17))
+        assert result.current_month.total_itc == 18
+        assert result.percentage_change == 100
+        assert len(result.supplier_breakdown) == 1
