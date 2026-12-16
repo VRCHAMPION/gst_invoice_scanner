@@ -167,3 +167,94 @@ def test_scan_timestamp_has_explicit_utc_offset():
         _, _, invoice = _seed(db, None)
         invoice.created_at = datetime(2026, 12, 16, 20, 35)
         assert InvoiceListItem.model_validate(invoice).model_dump(mode="json")["created_at"] == "2026-12-16T20:35:00+00:00"
+
+
+import io
+import os
+import subprocess
+from pathlib import Path
+from openpyxl import load_workbook
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _node(script, tz="Asia/Kolkata"):
+    result = subprocess.run(["node", "-e", script], cwd=ROOT,
+                            env={**os.environ, "TZ":tz}, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_history_first_visit_waits_for_auth_and_fetches():
+    _node("""
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+let ready, init, calls=[];
+const authReady=new Promise(r=>ready=r);
+const ctx=vm.createContext({window:{authReady},document:{addEventListener:(e,f)=>{init=f}},console});
+vm.runInContext(fs.readFileSync('frontend/js/history.js','utf8'),ctx);
+for (const fn of ['setupFilters','setupSorting','setupBulkExport','setupAdvancedFilters']) ctx[fn]=()=>{};
+ctx.fetchVendors=async()=>calls.push('vendors');
+ctx.fetchInvoices=async()=>calls.push('invoices');
+(async()=>{const load=init();await Promise.resolve();assert.deepStrictEqual(calls,[]);
+ready({company_id:'demo'});await load;assert.deepStrictEqual(calls.sort(),['invoices','vendors']);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_api_fetch_waits_for_session_and_disables_cache():
+    _node("""
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+let ready,calls=[];
+const authReady=new Promise(r=>ready=r);
+const window={authReady,location:{hostname:'gst-invoice-scanner.vercel.app'}};
+const ctx=vm.createContext({window,sessionStorage:{getItem:()=>null},fetch:async(u,o)=>{calls.push(o);return {status:200}},
+AbortController,setTimeout,clearTimeout,console});
+vm.runInContext(fs.readFileSync('frontend/js/config.js','utf8'),ctx);
+(async()=>{const req=window.apiFetch('/api/invoices');await Promise.resolve();assert.strictEqual(calls.length,0);
+ready({company_id:'demo'});await req;assert.strictEqual(calls.length,1);assert.strictEqual(calls[0].cache,'no-store');assert.strictEqual(calls[0].credentials,'include');})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_browser_scan_timestamp_converts_utc_to_ist():
+    _node("""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const ctx=vm.createContext({});
+vm.runInContext(fs.readFileSync('frontend/js/utils.js','utf8'),ctx);
+const expected=new Date('2026-12-17T02:05:00+05:30').toLocaleString('en-IN');
+assert.strictEqual(ctx.formatScanTime('2026-12-16T20:35:00'),expected);
+assert.strictEqual(ctx.formatScanTime('2026-12-16T20:35:00Z'),expected);
+assert.strictEqual(ctx.formatScanTime('2026-12-16T20:35:00+00:00'),expected);
+""")
+
+
+def test_styled_review_modal_and_filename_contract():
+    # Frontend source contract in addition to real server recovery tests.
+    source=(ROOT/"frontend/js/upload.js").read_text()
+    assert "await showReviewAlert(item.file.name, result)" in source
+    assert "Workspace GSTIN Mismatch" in source
+    assert "confirm(\x60\${result.error_message" not in source
+    assert "inv.original_filename" in source
+    assert "SCAN_DATA_" not in source
+    assert "/keep" in source
+
+
+def test_explicit_export_buttons_and_formats(client):
+    html=(ROOT/"frontend/results.html").read_text()
+    assert 'id="exportExcelBtn"' in html and 'id="exportCsvBtn"' in html
+    js=(ROOT/"frontend/js/results.js").read_text()
+    assert "Download Excel (.xlsx)? Cancel for CSV." not in js
+    assert "/api/export?format=" in js
+    with TestingSessionLocal() as db:
+        _, user, _ = _seed(db, None)
+        uid=user.id
+        app.dependency_overrides[get_current_user]=lambda: db.get(User, uid)
+        data={"invoice_number":"SGD/24-25/1187","seller_name":"Shree Ganesh","total":"54004",
+              "items":[{"description":"Rice","hsn_sac":"1006","quantity":"10","taxable_value":"18000"}]}
+        for fmt in ("csv","xlsx"):
+            response=client.post("/api/export?format="+fmt,json=data)
+            assert response.status_code==200,response.text
+            assert response.headers["content-disposition"].endswith("."+fmt+'"')
+            if fmt=="csv":
+                assert "Rice" in response.text and "hsn_sac" in response.text
+            else:
+                wb=load_workbook(io.BytesIO(response.content))
+                assert any("Rice" in row for row in wb.active.values)
+        app.dependency_overrides.pop(get_current_user,None)
