@@ -175,7 +175,7 @@ def extract_invoice_data(file_bytes: bytes, content_type: str) -> dict:
     if not raw_text.strip():
         return {"status": "failed", "error": "Could not extract text from file."}
     data = parse_header(raw_text)
-    missing = [k for k in FIELDS if data.get(k) is None]
+    missing = [k for k in FIELDS if data.get(k) is None and k != 'invoice_date']  # Never infer invoice date from unrelated dates.
     if missing and external_ai_enabled():
         redacted, mapping = tokenise(raw_text)
         prompt = ("Extract only these missing invoice fields as JSON: " + ", ".join(missing)

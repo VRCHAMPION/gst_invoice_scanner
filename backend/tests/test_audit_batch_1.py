@@ -215,3 +215,11 @@ const ctx=vm.createContext({document:{addEventListener(){}},URLSearchParams,getA
 vm.runInContext(fs.readFileSync('frontend/js/history.js','utf8'),ctx);
 (async()=>{assert.strictEqual((await ctx.fetchAllMatching(new URLSearchParams(),250)).length,250);assert.deepStrictEqual(calls,[1,2]);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_audit_015_due_dates_never_used_as_invoice_dates():
+    from rules_parser import parse_header
+    assert parse_header("Due Date: 20/12/2026\nInvoice Date: 10/12/2026")["invoice_date"] == "2026-12-10"
+    assert parse_header("Due Date: 20/12/2026")["invoice_date"] is None
+    assert parse_header("Delivery Date: 20/12/2026\nOrder Date: 09/12/2026")["invoice_date"] is None
+    assert parse_header("Invoice No: TEST-1 Date: 10/12/2026 Due Date: 20/12/2026")["invoice_date"] == "2026-12-10"
