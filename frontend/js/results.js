@@ -1,5 +1,24 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const rawData = JSON.parse(sessionStorage.getItem('lastScanResults'));
+async function loadResultData() {
+    const user = await window.authReady;
+    if (!user?.company_id) throw new Error('Sign in to view invoices.');
+    const id = new URLSearchParams(window.location.search).get('id');
+    if (id) {
+        const response = await apiFetch(getApiUrl(`/api/invoices/${encodeURIComponent(id)}`));
+        if (!response.ok) throw new Error('Unable to retrieve invoice details');
+        return await response.json();
+    }
+    return JSON.parse(sessionStorage.getItem('lastScanResults'));
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    let rawData;
+    try {
+        rawData = await loadResultData();
+    } catch (error) {
+        alert(error.message);
+        window.location.href = 'history.html';
+        return;
+    }
     if (!rawData) {
         window.location.href = 'index.html';
         return;

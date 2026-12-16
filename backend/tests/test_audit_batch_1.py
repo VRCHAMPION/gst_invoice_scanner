@@ -162,3 +162,13 @@ def test_audit_006_itc_counts_only_inward_invoice_period():
         assert result.current_month.total_itc == 18
         assert result.percentage_change == 100
         assert len(result.supplier_breakdown) == 1
+
+
+def test_audit_007_vendor_invoice_url_takes_precedence_over_cached_result():
+    from test_live_bugs import _node
+    _node(r"""
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+let calls=[];const ctx=vm.createContext({window:{authReady:Promise.resolve({company_id:'c'}),location:{search:'?id=new-id'}},document:{addEventListener(){}},URLSearchParams,sessionStorage:{getItem:()=>JSON.stringify({id:'stale'})},getApiUrl:p=>p,apiFetch:async p=>{calls.push(p);return {ok:true,json:async()=>({id:'new-id'})}}});
+vm.runInContext(fs.readFileSync('frontend/js/results.js','utf8'),ctx);
+(async()=>{assert.strictEqual((await ctx.loadResultData()).id,'new-id');assert.deepStrictEqual(calls,['/api/invoices/new-id']);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
