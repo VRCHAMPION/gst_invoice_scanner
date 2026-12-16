@@ -96,7 +96,7 @@ function startPolling() {
 document.getElementById('createCompanyForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('compName').value;
-    const gstin = document.getElementById('compGstin').value;
+    const gstin = document.getElementById('compGstin').value.trim() || null;
     const btn = e.target.querySelector('button');
     btn.textContent = 'Creating...';
     btn.disabled = true;

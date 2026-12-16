@@ -1,9 +1,10 @@
 document.addEventListener('DOMContentLoaded', async () => {
+    try {
+    if (typeof Chart !== 'undefined') {
     Chart.defaults.color = '#8a8580';
     Chart.defaults.font.family = "'Geist', sans-serif";
     Chart.defaults.borderColor = '#ddd9d2';
-
-    try {
+    }
         await Promise.all([
             loadAnalytics(),
             loadItcSummary(),
@@ -14,17 +15,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         const content = document.getElementById('analyticsContent');
         if (skeleton) skeleton.style.display = 'none';
         if (content) content.style.display = 'block';
+        calculateDeadlines();
     }
-    calculateDeadlines();
 });
 
 async function loadTeamSize() {
     const user = getCurrentUser();
     if (user && user.role === 'owner') {
-        const company = JSON.parse(sessionStorage.getItem('currentCompany'));
-        if (company && company.employee_count !== undefined) {
-             animateCounter(document.getElementById('teamSize'), company.employee_count);
-        }
+        try {
+            const res = await apiFetch(getApiUrl('/api/companies'));
+            if (!res.ok) throw new Error('Team unavailable');
+            const companies = await res.json();
+            const company = companies.find(c => c.id === user.company_id);
+            if (company) {
+                sessionStorage.setItem('currentCompany', JSON.stringify(company));
+                animateCounter(document.getElementById('teamSize'), company.employee_count);
+            }
+        } catch { document.getElementById('teamSize').textContent = 'Unavailable'; }
         
         // Show management area
         const ownerOnlyTeam = document.getElementById('ownerOnlyTeam');

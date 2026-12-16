@@ -18,7 +18,7 @@ import structlog
 import httpx
 
 from parser import extract_invoice_data
-from validator import repair_gstin
+from validator import repair_gstin, validate_gstin
 
 log = structlog.get_logger()
 
@@ -128,7 +128,7 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
     """Create or update vendor record from invoice data."""
     from models import Vendor
     
-    if not seller_gstin or not seller_name:
+    if not seller_gstin or not seller_name or not validate_gstin(seller_gstin)['valid']:
         return
     
     seller_gstin = seller_gstin.upper().strip()
@@ -171,7 +171,8 @@ def process_invoice_background(
     """
     from database import SessionLocal
     from sqlalchemy.exc import SQLAlchemyError
-    from models import Invoice, Company, User
+    from models import Invoice, Company, User, InvoiceItem
+    from line_items import FIELDS, decimal_value
 
     db = SessionLocal()
     try:
@@ -207,14 +208,27 @@ def process_invoice_background(
         seller_gstin = (data.get("seller_gstin") or "").upper()
         buyer_gstin = (data.get("buyer_gstin") or "").upper()
 
+        invoice.invoice_number = data.get("invoice_number")
+        invoice.invoice_date   = data.get("invoice_date")
+        invoice.seller_name    = data.get("seller_name")
+        invoice.seller_gstin   = data.get("seller_gstin")
+        invoice.buyer_name     = data.get("buyer_name")
+        invoice.buyer_gstin    = data.get("buyer_gstin")
+        for field in ('subtotal', 'cgst', 'sgst', 'igst', 'total'):
+            setattr(invoice, field, decimal_value(data.get(field)))
+        invoice.raw_json = data
+        for row in data.get("items") or []:
+            values = {key: (row.get(key) if key in ("serial_number", "description", "hsn_sac", "unit") else decimal_value(row.get(key))) for key in FIELDS}
+            db.add(InvoiceItem(invoice_id=invoice.id, **values))
+
         # Validate that either seller or buyer GSTIN matches company GSTIN
         if company_gstin:
             if seller_gstin != company_gstin and buyer_gstin != company_gstin:
                 log.warning("invoice_gstin_mismatch", job_id=job_id, company_gstin=company_gstin,
                            seller_gstin=seller_gstin, buyer_gstin=buyer_gstin)
                 invoice.status = "FAILED"
-                invoice.error_message = f"GSTIN Mismatch: Invoice GSTIN does not match Company GSTIN ({company_gstin})"
-                invoice.raw_json = data
+                invoice.error_message = "Workspace GSTIN matches neither invoice party. Correct the GSTIN or explicitly keep the invoice."
+                invoice.raw_json = {**data, "review_reason": "GSTIN_MISMATCH"}
                 db.commit()
                 return
 
@@ -248,23 +262,12 @@ def process_invoice_background(
                     f"was already uploaded on "
                     f"{existing.created_at.strftime('%Y-%m-%d %H:%M')} by {uploader_str}"
                 )
-                invoice.raw_json = data
+                invoice.raw_json = {**data, "review_reason": "DUPLICATE"}
                 db.commit()
                 log.warning("invoice_duplicate", job_id=job_id, invoice_number=invoice_number,
                            seller_gstin=data_seller_gstin, original_id=str(existing.id))
                 return
 
-        invoice.invoice_number = data.get("invoice_number")
-        invoice.invoice_date   = data.get("invoice_date")
-        invoice.seller_name    = data.get("seller_name")
-        invoice.seller_gstin   = data.get("seller_gstin")
-        invoice.buyer_name     = data.get("buyer_name")
-        invoice.buyer_gstin    = data.get("buyer_gstin")
-        invoice.subtotal       = data.get("subtotal")
-        invoice.cgst           = data.get("cgst")
-        invoice.sgst           = data.get("sgst")
-        invoice.igst           = data.get("igst")
-        invoice.total          = data.get("total")
         invoice.status         = "PENDING_REVIEW"  # Changed from SUCCESS to PENDING_REVIEW
         invoice.raw_json       = data
         db.commit()
@@ -275,17 +278,26 @@ def process_invoice_background(
         
         log.info("invoice_processed", job_id=job_id, status="pending_review")
 
-    except SQLAlchemyError as database_err:
-        log.error("invoice_database_error", job_id=job_id, error=str(database_err))
-        # Hard failure on DB errors, connection closed in finally block.
-    except Exception as e:
-        log.error("invoice_processing_failed", job_id=job_id, error=str(e))
+    except SQLAlchemyError:
+        db.rollback()
+        log.error("invoice_database_error", job_id=job_id)
         try:
             invoice = db.query(Invoice).filter(Invoice.job_id == job_id).first()
-            if invoice:
+            if invoice and invoice.status == "PROCESSING":
                 invoice.status = "FAILED"
-                invoice.error_message = str(e)
-                invoice.raw_json = {"error": str(e)}
+                invoice.error_message = "Database error during processing"
+                db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+    except Exception as e:
+        log.error("invoice_processing_failed", job_id=job_id, error_type=type(e).__name__)
+        db.rollback()
+        try:
+            invoice = db.query(Invoice).filter(Invoice.job_id == job_id).first()
+            if invoice and invoice.status == "PROCESSING":
+                invoice.status = "FAILED"
+                invoice.error_message = "Invoice processing failed"
+                invoice.raw_json = {"error": "PROCESSING_FAILED"}
                 db.commit()
         except SQLAlchemyError:
             db.rollback()

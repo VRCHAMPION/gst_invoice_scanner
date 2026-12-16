@@ -129,7 +129,7 @@ function updateStats(trueTotal) {
     // We use the absolute total from DB pagination if available
     const total = trueTotal !== undefined ? trueTotal : allInvoices.length;
     const failedCount = allInvoices.filter(i => i.status === 'FAILED').length;
-    const successCount = allInvoices.filter(i => i.status === 'SUCCESS' || i.status === 'APPROVED').length;
+    const successCount = allInvoices.filter(i => ['SUCCESS', 'APPROVED', 'PENDING_REVIEW'].includes(i.status)).length;
     
     statTotal.textContent = total;
     statFailed.textContent = failedCount;
@@ -187,10 +187,10 @@ function renderTable() {
             statusText = inv.status === 'REJECTED' ? 'REJECTED' : 'FAILED';
         } else if (inv.status === 'PROCESSING' || inv.status === 'PENDING_REVIEW') {
             pillClass = 'pill-processing';
-            statusText = inv.status === 'PENDING_REVIEW' ? 'PENDING' : 'PROCESSING';
+            statusText = inv.status === 'PENDING_REVIEW' ? 'PENDING REVIEW' : 'PROCESSING';
         }
         
-        const pillHtml = `<span class="status-pill ${pillClass}">${statusText}</span>`;
+        const pillHtml = `<span class="status-pill ${pillClass}">${esc(statusText)}</span>`;
 
         row.innerHTML = `
             <td class="data-font" style="color: var(--blue); font-weight: 800;">#${esc(inv.id)}</td>
@@ -208,14 +208,7 @@ function renderTable() {
             </td>
         `;
         
-        // Only allow viewing if not failed
-        if (inv.status !== 'FAILED') {
-            row.addEventListener('click', () => viewInvoiceDetail(inv));
-        } else {
-            row.style.opacity = '0.7';
-            row.style.cursor = 'not-allowed';
-            row.addEventListener('click', () => alert('CANNOT VIEW FAILED SCANS. RECORD BLOCK HAS BEEN QUARANTINED.'));
-        }
+        row.addEventListener('click', () => viewInvoiceDetail(inv));
         
         // Delete button listener
         const deleteBtn = row.querySelector('.delete-history-btn');
@@ -403,12 +396,12 @@ function setupBulkExport() {
 }
 
 async function viewInvoiceDetail(invoiceSummary) {
-    const partialData = {
-        ...invoiceSummary,
-        health_score: { score: 100, grade: '-', status: 'Verified', issues: [], warnings: [], summary: 'Record retrieved from archive. Full item-level verification details persist in local nodes.' }
-    };
-    sessionStorage.setItem('lastScanResults', JSON.stringify(partialData));
-    window.location.href = 'results.html';
+    try {
+        const response = await apiFetch(getApiUrl(`/api/invoices/${encodeURIComponent(invoiceSummary.id)}`));
+        if (!response.ok) throw new Error('Unable to retrieve invoice details');
+        sessionStorage.setItem('lastScanResults', JSON.stringify(await response.json()));
+        window.location.href = 'results.html';
+    } catch (error) { alert(error.message); }
 }
 
 

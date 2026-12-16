@@ -2,7 +2,7 @@ import uuid
 import datetime
 
 from sqlalchemy import (
-    Column, String, Float, DateTime, ForeignKey,
+    Column, String, Float, DateTime, ForeignKey, Integer, Numeric, UniqueConstraint,
     JSON, CheckConstraint, Index, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -42,7 +42,7 @@ class Company(Base):
 
     id          = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name        = Column(String, unique=True, nullable=False)
-    gstin       = Column(String, nullable=False)
+    gstin       = Column(String, nullable=True)
     owner_id    = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     webhook_url = Column(String, nullable=True)
     created_at  = Column(DateTime, default=datetime.datetime.utcnow)
@@ -74,11 +74,11 @@ class Invoice(Base):
     buyer_name       = Column(String)
     buyer_gstin      = Column(String)
 
-    subtotal         = Column(Float)
-    cgst             = Column(Float)
-    sgst             = Column(Float)
-    igst             = Column(Float)
-    total            = Column(Float)
+    subtotal         = Column(Numeric(18, 2))
+    cgst             = Column(Numeric(18, 2))
+    sgst             = Column(Numeric(18, 2))
+    igst             = Column(Numeric(18, 2))
+    total            = Column(Numeric(18, 2))
 
     status           = Column(String, default="PROCESSING")
     approval_status  = Column(String, nullable=True)
@@ -95,6 +95,7 @@ class Invoice(Base):
     company  = relationship("Company", back_populates="invoices")
     uploader = relationship("User", back_populates="uploaded_invoices", foreign_keys=[uploaded_by])
     approver = relationship("User", foreign_keys=[approved_by])
+    items = relationship("InvoiceItem", cascade="all, delete-orphan", passive_deletes=True, order_by="InvoiceItem.serial_number")
 
     __table_args__ = (
         Index("ix_invoices_company_status",         "company_id", "status"),
@@ -142,8 +143,8 @@ class Vendor(Base):
     company_id     = Column(UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False)
     gstin          = Column(String, nullable=False)
     name           = Column(String, nullable=False)
-    total_invoices = Column(Float, default=0)
-    total_amount   = Column(Float, default=0.0)
+    total_invoices = Column(Integer, default=0)
+    total_amount   = Column(Numeric(18, 2), default=0)
     created_at     = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at     = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
@@ -156,3 +157,22 @@ class Vendor(Base):
             name="ck_vendors_gstin_format",
         ),
     )
+
+class InvoiceItem(Base):
+    __tablename__ = "invoice_items"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    invoice_id = Column(UUID(as_uuid=True), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    serial_number = Column(Integer, nullable=False)
+    description = Column(String)
+    hsn_sac = Column(String(8))
+    quantity = Column(Numeric(18, 4))
+    unit = Column(String)
+    rate = Column(Numeric(18, 4))
+    discount = Column(Numeric(18, 2))
+    taxable_value = Column(Numeric(18, 2))
+    gst_rate = Column(Numeric(6, 3))
+    cgst = Column(Numeric(18, 2))
+    sgst = Column(Numeric(18, 2))
+    igst = Column(Numeric(18, 2))
+    line_total = Column(Numeric(18, 2))
+    __table_args__ = (UniqueConstraint("invoice_id", "serial_number", name="uq_invoice_item_serial"),)

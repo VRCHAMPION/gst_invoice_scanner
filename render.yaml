@@ -10,6 +10,10 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false
+      - key: EXTERNAL_AI_ENABLED
+        value: "false"
+      - key: MAX_PDF_PAGES
+        value: "10"
       - key: GROQ_API_KEY
         sync: false
       - key: SUPABASE_URL

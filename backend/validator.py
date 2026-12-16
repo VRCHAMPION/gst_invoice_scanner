@@ -1,5 +1,7 @@
 from datetime import datetime, date
 import re
+from decimal import Decimal
+from line_items import decimal_value
 
 # GSTIN regex: 2-digit state code + 5 alpha + 4 digit + 1 alpha + 1 alphanum + Z + 1 alphanum
 GSTIN_REGEX = re.compile(r'^[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
@@ -19,69 +21,67 @@ def validate_gstin(gstin: str) -> dict:
     if state_code < 1 or state_code > 37:
         return {"valid": False, "message": f"Invalid state code: {gstin[:2]}"}
 
+    if not _gstin_checksum_ok(gstin.upper()):
+        return {"valid": False, "message": "invalid GSTIN checksum"}
     return {"valid": True, "message": "gstin is valid"}
 
 
+GST_SLABS = {Decimal(s) for s in ("0", "0.25", "3", "5", "12", "18", "28")}
+TOLERANCE = Decimal("1")
+
+
 def validate_mathematics(data: dict) -> dict:
-    issues = []
-
-    items = data.get("items")
-    subtotal = data.get("subtotal")
-    cgst = data.get("cgst")
-    sgst = data.get("sgst")
-    igst = data.get("igst")
-    total = data.get("total")
-
+    issues, passed = [], []
+    items = data.get("items") or []
+    def d(v):
+        return decimal_value(v)
+    def check(label, actual, expected):
+        if actual is None or expected is None:
+            issues.append(label + ": missing value")
+        elif abs(actual - expected) > TOLERANCE:
+            issues.append(f"{label}: expected {expected}, found {actual}")
+        else:
+            passed.append(label)
+    sums = {k: Decimal(0) for k in ("taxable_value", "cgst", "sgst", "igst", "line_total")}
+    complete = set(sums)
+    for n, item in enumerate(items, 1):
+        qty, rate, discount, taxable, gst = (d(item.get(k)) for k in ("quantity", "rate", "discount", "taxable_value", "gst_rate"))
+        if taxable is None:
+            taxable = d(item.get("amount"))
+        discount = discount if discount is not None else Decimal(0)
+        check(f"Line {n} taxable value", taxable, qty * rate - discount if qty is not None and rate is not None else None)
+        cgst, sgst, igst = (d(item.get(k)) for k in ("cgst", "sgst", "igst"))
+        modern = "taxable_value" in item or "gst_rate" in item
+        if modern:
+            if gst not in GST_SLABS:
+                issues.append(f"Line {n}: GST slab missing or unsupported")
+            else:
+                passed.append(f"Line {n} GST slab")
+            tax = cgst + sgst + igst if all(v is not None for v in (cgst, sgst, igst)) else None
+            check(f"Line {n} tax", tax, taxable * gst / 100 if taxable is not None and gst is not None else None)
+            check(f"Line {n} total", d(item.get("line_total")), taxable + tax if taxable is not None and tax is not None else None)
+        for k,v in zip(sums, (taxable,cgst,sgst,igst,d(item.get("line_total")))):
+            if v is None:
+                complete.discard(k)
+            else:
+                sums[k] += v
+    subtotal, cgst, sgst, igst, total = (d(data.get(k)) for k in ("subtotal", "cgst", "sgst", "igst", "total"))
+    if items:
+        check("Subtotal mismatch", subtotal, sums["taxable_value"] if "taxable_value" in complete else None)
+        for key, actual in (("cgst",cgst),("sgst",sgst),("igst",igst),("line_total",total)):
+            if key in complete:
+                check(f"Line sum {key}", actual, sums[key])
     if not items:
         issues.append("No items found in invoice")
-        return {"valid": True, "issues": issues}
-
-    calculated_subtotal = 0
-    for item in items:
-        qty = item.get("quantity") or 0
-        rate = item.get("rate") or 0
-        amount = item.get("amount") or 0
-        expected = round(qty * rate, 2)
-        if amount and expected and abs(expected - amount) > 1:
-            issues.append(
-                f"Item '{item.get('description', 'Unknown')}': "
-                f"qty({qty}) × rate({rate}) = {expected} but amount shows {amount}"
-            )
-        calculated_subtotal += amount
-
-    if subtotal and calculated_subtotal:
-        if abs(calculated_subtotal - subtotal) > 1:
-            issues.append(
-                f"Subtotal mismatch: items sum to ₹{calculated_subtotal} "
-                f"but subtotal shows ₹{subtotal}"
-            )
-
-    cgst_val = cgst or 0
-    sgst_val = sgst or 0
-    igst_val = igst or 0
-
-    expected_total = round((subtotal or 0) + cgst_val + sgst_val + igst_val, 2)
-    if total and abs(expected_total - total) > 1:
-        issues.append(
-            f"Total mismatch: subtotal({subtotal}) + taxes({cgst_val + sgst_val + igst_val}) "
-            f"= {expected_total} but total shows {total}"
-        )
-
-    # CGST and SGST should be equal for intrastate transactions
-    if cgst_val and sgst_val and abs(cgst_val - sgst_val) > 1:
-        issues.append(
-            f"CGST (₹{cgst_val}) ≠ SGST (₹{sgst_val}) — "
-            f"for intrastate transactions they must be equal"
-        )
-
-    if igst_val and igst_val > 0:
-        if cgst_val and cgst_val > 0:
-            issues.append(
-                "IGST and CGST both present — "
-                "interstate invoices should only have IGST"
-            )
-
-    return {"valid": len(issues) == 0, "issues": issues}
+    c,s,i = (v if v is not None else Decimal(0) for v in (cgst,sgst,igst))
+    check("Total mismatch", total, subtotal+c+s+i if subtotal is not None else None)
+    if c or s:
+        check("CGST and SGST equality", c, s)
+    if i and (c or s):
+        issues.append("IGST and CGST both present (or SGST)")
+    elif c or s or i:
+        passed.append("No mixed IGST and CGST/SGST")
+    return {"valid": not issues, "issues": issues, "passed": passed}
 
 
 def validate_invoice_date(invoice_date: str) -> dict:
@@ -127,25 +127,25 @@ def validate_hsn_codes(data: dict) -> dict:
 
     for item in items:
         description = item.get("description", "Unknown item")
-        hsn = item.get("hsn") or item.get("hsn_code") or None
-        if not hsn:
+        hsn = item.get("hsn_sac") or item.get("hsn") or item.get("hsn_code") or None
+        if not hsn or not re.fullmatch(r"(?:\d{4}|\d{6}|\d{8})", str(hsn)):
             missing_hsn.append(description)
 
     if missing_hsn:
-        return {"valid": False, "message": f"HSN code missing for: {', '.join(missing_hsn)}"}
+        return {"valid": False, "message": f"HSN code missing or invalid for: {', '.join(missing_hsn)}"}
 
-    return {"valid": True, "message": "All items have HSN codes"}
+    return {"valid": bool(items), "message": "All items have valid HSN codes" if items else "No line items to validate"}
 
 
 def detect_fraud_signals(data: dict) -> dict:
     signals = []
     items = data.get("items") or []
-    total = data.get("total") or 0
+    total = decimal_value(data.get("total")) or Decimal(0)
 
     if total and total > 0 and total % 1000 == 0:
         signals.append(f"Total amount ₹{total} is a perfectly round number — verify")
 
-    amounts = [item.get("amount") for item in items if item.get("amount")]
+    amounts = [decimal_value(item.get("taxable_value", item.get("amount"))) for item in items if item.get("taxable_value", item.get("amount")) is not None]
     if len(amounts) > 1 and len(set(amounts)) == 1:
         signals.append("All items have identical amounts — unusual pattern")
 
@@ -153,7 +153,7 @@ def detect_fraud_signals(data: dict) -> dict:
         signals.append(f"Single item invoice worth ₹{total} — verify authenticity")
 
     for item in items:
-        qty = item.get("quantity") or 0
+        qty = decimal_value(item.get("quantity")) or Decimal(0)
         if qty <= 0:
             signals.append(
                 f"Item '{item.get('description', 'Unknown')}' has invalid quantity: {qty}"
@@ -166,18 +166,26 @@ def calculate_health_score(data: dict) -> dict:
     score = 100
     all_issues = []
     all_warnings = []
+    passed = []
 
     seller_gstin_result = validate_gstin(data.get("seller_gstin", ""))
     if not seller_gstin_result["valid"]:
         score -= 15
         all_issues.append(f"Seller GSTIN: {seller_gstin_result['message']}")
 
+    else:
+        passed.append("Seller GSTIN checksum")
+
     buyer_gstin_result = validate_gstin(data.get("buyer_gstin", ""))
     if not buyer_gstin_result["valid"]:
         score -= 15
         all_issues.append(f"Buyer GSTIN: {buyer_gstin_result['message']}")
 
+    else:
+        passed.append("Buyer GSTIN checksum")
+
     math_result = validate_mathematics(data)
+    passed.extend(math_result["passed"])
     if not math_result["valid"]:
         score -= 20
         all_issues.extend(math_result["issues"])
@@ -189,10 +197,16 @@ def calculate_health_score(data: dict) -> dict:
     elif date_result.get("warning"):
         all_warnings.append(f"Invoice Date: {date_result['message']}")
 
+    else:
+        passed.append("Invoice date")
+
     hsn_result = validate_hsn_codes(data)
     if not hsn_result["valid"]:
         score -= 10
         all_warnings.append(hsn_result["message"])
+
+    else:
+        passed.append("HSN format")
 
     fraud_result = detect_fraud_signals(data)
     if not fraud_result["valid"]:
@@ -230,7 +244,7 @@ def calculate_health_score(data: dict) -> dict:
         "status": status,
         "issues": all_issues,
         "warnings": all_warnings,
-        "passed_checks": [],
+        "passed_checks": passed,
         "summary": f"Invoice scored {score}/100 — {status}",
     }
 
@@ -247,45 +261,19 @@ def _gstin_checksum_ok(gstin: str) -> bool:
     return _GSTIN_CHARS[(36 - total % 36) % 36] == gstin[14]
 
 
-def _edit_distance(a: str, b: str) -> int:
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def repair_gstin(raw, expected: str = None):
-    """Fix common OCR mistakes in a GSTIN read from a scanned invoice.
-
-    Tesseract often inserts or swaps a character (e.g. '1Z' -> '12Z'), which
-    made genuine invoices fail the company-GSTIN check. Order of repair:
-      1. Strip spaces/punctuation and uppercase.
-      2. If it is within 2 edits of the company's own GSTIN, use that.
-      3. If it is already a valid GSTIN, keep it.
-      4. If it is 16 chars, drop the one character that makes it valid
-         (format + check digit).
-    Returns the repaired value, or the cleaned input if nothing fits.
-    """
+def repair_gstin(raw, expected=None):
+    """Never force workspace identity; accept only a unique single OCR substitution."""
     if not raw:
         return raw
     s = re.sub(r"[^A-Z0-9]", "", str(raw).upper())
-    if expected:
-        expected = expected.upper().strip()
-        # Same state code required, so another branch (different state) of
-        # the same PAN is never silently treated as this company.
-        if s == expected or (len(s) >= 13 and s[:2] == expected[:2]
-                             and _edit_distance(s, expected) <= 2):
-            return expected
-    if len(s) == 15 and GSTIN_REGEX.match(s):
+    if len(s) != 15 or validate_gstin(s)["valid"]:
         return s
-    if len(s) == 16:
-        candidates = {
-            c for c in (s[:i] + s[i + 1:] for i in range(16))
-            if GSTIN_REGEX.match(c) and _gstin_checksum_ok(c)
-        }
-        if len(candidates) == 1:
-            return candidates.pop()
-    return s
+    confusions = {"Z": "7", "7": "Z", "O": "0", "0": "O",
+                  "I": "1", "1": "I", "S": "5", "5": "S", "B": "8", "8": "B"}
+    candidates = set()
+    for i, char in enumerate(s):
+        if char in confusions:
+            candidate = s[:i] + confusions[char] + s[i+1:]
+            if validate_gstin(candidate)["valid"]:
+                candidates.add(candidate)
+    return candidates.pop() if len(candidates) == 1 else s
