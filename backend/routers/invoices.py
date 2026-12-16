@@ -13,9 +13,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 import asyncio
 import concurrent.futures
+import os
+from threading import BoundedSemaphore
 
 # Executor with 1 worker to prevent OOM / CPU starvation on the free tier
-ocr_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+OCR_CONCURRENT = 1  # free-tier memory budget
+OCR_MAX_QUEUED = max(0, min(10, int(os.getenv("OCR_MAX_QUEUED", "2"))))
+ocr_executor = concurrent.futures.ThreadPoolExecutor(max_workers=OCR_CONCURRENT)
+ocr_slots = BoundedSemaphore(OCR_CONCURRENT + OCR_MAX_QUEUED)
+
+
+def reserve_ocr_slot():
+    if not ocr_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="OCR queue is full; retry later",
+                            headers={"Retry-After": "30"})
 
 from auth import get_current_user
 from database import get_db
@@ -191,40 +202,38 @@ async def scan_invoice(
     if file.size and file.size > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File size exceeds 10MB limit")
 
-    contents = await file.read(10 * 1024 * 1024 + 1)
-    await file.close()
-    signatures = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
-    signature = signatures.get(file.content_type or "")
-    if not signature or not contents.startswith(signature):
-        raise HTTPException(status_code=415, detail="Unsupported or invalid file type")
-    if len(contents) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Payload too large")
+    reserve_ocr_slot()
+    handed_off = False
+    try:
+        contents = await file.read(10 * 1024 * 1024 + 1)
+        signatures = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
+        content_type = file.content_type or ""
+        signature = signatures.get(content_type)
+        if not signature or not contents.startswith(signature):
+            raise HTTPException(status_code=415, detail="Unsupported or invalid file type")
+        if len(contents) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Payload too large")
+        job_id = str(uuid.uuid4())
+        user_id, company_id = current_user.id, current_user.company_id
+        placeholder = Invoice(job_id=job_id, original_filename=clean_upload_filename(file.filename),
+                              company_id=company_id, uploaded_by=user_id, status="PROCESSING", raw_json={})
+        db.add(placeholder)
+        db.commit()
 
-    job_id = str(uuid.uuid4())
-    original_filename = clean_upload_filename(file.filename)
+        def run_ocr_safe():
+            try:
+                process_invoice_background(job_id, contents, content_type, user_id, company_id)
+            finally:
+                ocr_slots.release()
 
-    placeholder = Invoice(
-        job_id=job_id,
-        original_filename=original_filename,
-        company_id=current_user.company_id,
-        uploaded_by=current_user.id,
-        status="PROCESSING",
-        raw_json={},
-    )
-    db.add(placeholder)
-    db.commit()
-
-    async def run_ocr_safe():
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            ocr_executor,
-            process_invoice_background,
-            job_id, contents, file.content_type,
-            current_user.id, current_user.company_id
-        )
-
-    background_tasks.add_task(run_ocr_safe)
-    return ScanJobResponse(job_id=job_id, status="processing")
+        # Submit immediately; queued jobs and running jobs both own a slot.
+        ocr_executor.submit(run_ocr_safe)
+        handed_off = True
+        return ScanJobResponse(job_id=job_id, status="processing")
+    finally:
+        if not handed_off:
+            ocr_slots.release()
+        await file.close()
 
 
 @router.get("/scan/status/{job_id}", response_model=ScanStatusResponse)

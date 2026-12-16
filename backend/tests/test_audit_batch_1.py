@@ -61,3 +61,32 @@ def test_audit_001_cookie_csrf_requires_origin_and_matching_tokens():
     assert not csrf_allowed(req(origin, None))
     assert not csrf_allowed(req(origin, csrf, "wrong"))
     assert not csrf_allowed(req(None, csrf))
+
+
+def test_audit_004_ocr_queue_rejects_when_full(monkeypatch):
+    import pytest
+    from threading import BoundedSemaphore
+    from fastapi import HTTPException
+    from routers import invoices
+    monkeypatch.setattr(invoices, "ocr_slots", BoundedSemaphore(2))
+    invoices.reserve_ocr_slot()
+    invoices.reserve_ocr_slot()
+    with pytest.raises(HTTPException) as exc:
+        invoices.reserve_ocr_slot()
+    assert exc.value.status_code == 429
+    invoices.ocr_slots.release()
+    invoices.reserve_ocr_slot()
+
+
+def test_audit_004_pixel_and_page_limits(monkeypatch):
+    import pytest, fitz
+    from parser import check_pixel_budget, extract_document
+    with pytest.raises(ValueError):
+        check_pixel_budget(5000, 5000)
+    monkeypatch.setenv("MAX_PDF_PAGES", "1")
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.new_page()
+        data = doc.tobytes()
+    with pytest.raises(ValueError):
+        extract_document(data, "application/pdf")

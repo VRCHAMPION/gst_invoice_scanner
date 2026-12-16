@@ -53,9 +53,17 @@ def preprocess_image(image: Image.Image) -> Image.Image:
     return gray
 
 
+MAX_IMAGE_PIXELS = 16_000_000
+MAX_PAGE_WORDS = 50_000
+
+
+def check_pixel_budget(width, height):
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        raise ValueError("Image or PDF page too large")
+
+
 def _ocr_words(image):
-    if image.width * image.height > 16_000_000:
-        raise ValueError("Image too large")
+    check_pixel_budget(image.width, image.height)
     processed = preprocess_image(image)
     try:
         d = pytesseract.image_to_data(processed, output_type=pytesseract.Output.DICT, timeout=30)
@@ -96,7 +104,10 @@ def extract_document(file_bytes, content_type):
             if doc.needs_pass or len(doc) > max_pages:
                 raise ValueError("Encrypted PDF or page limit exceeded")
             for page in doc:
+                check_pixel_budget(page.rect.width * (200/72), page.rect.height * (200/72))
                 words = page.get_text("words")
+                if len(words) > MAX_PAGE_WORDS:
+                    raise ValueError("PDF page text limit exceeded")
                 if sum(len(w[4]) for w in words) < 40:
                     mat = fitz.Matrix(200/72, 200/72)
                     if page.rect.width * page.rect.height * (200/72)**2 > 16_000_000:
