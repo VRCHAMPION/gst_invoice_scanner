@@ -14,6 +14,7 @@ async function _establishSession(accessToken) {
         if (!resp.ok) return null;
         const userData = await resp.json();
         sessionStorage.setItem('currentUser', JSON.stringify(userData));
+        window.setCsrfToken(resp.headers.get('X-CSRF-Token'));
         window.setToken(accessToken); // Save token for Incognito fallback
         return userData;
     } catch {
@@ -35,7 +36,7 @@ async function checkAuth() {
     const isSetPasswordPage = path.includes('set-password');
 
     const cachedUser = JSON.parse(sessionStorage.getItem('currentUser') || 'null');
-    if (user && (!cachedUser || cachedUser.id !== user.id || window.getToken() !== session.access_token)) {
+    if (user && (!cachedUser || cachedUser.id !== user.id || window.getToken() !== session.access_token || !window.getCsrfToken())) {
         sessionStorage.removeItem('currentUser');
         sessionStorage.removeItem('currentCompany');
         const established = await _establishSession(session.access_token);

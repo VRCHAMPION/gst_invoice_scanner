@@ -21,7 +21,9 @@ window.getApiUrl = (endpoint) => `${CONFIG.API_BASE_URL}${endpoint}`;
 // NOT injected into API request headers anymore (HttpOnly cookie handles auth).
 window.getToken   = () => sessionStorage.getItem('authToken');
 window.setToken   = (token) => { if (token) sessionStorage.setItem('authToken', token); };
-window.clearToken = () => sessionStorage.removeItem('authToken');
+window.setCsrfToken = token => { if (token) sessionStorage.setItem('csrfToken', token); };
+window.getCsrfToken = () => sessionStorage.getItem('csrfToken');
+window.clearToken = () => { sessionStorage.removeItem('authToken'); sessionStorage.removeItem('csrfToken'); };
 
 // ── Core API Client (Zero-Trust) ─────────────────────────────────────────────
 // Auth is handled exclusively via the HttpOnly 'sb_session' cookie.
@@ -33,6 +35,8 @@ window.apiFetch = async (url, options = {}) => {
     options.credentials = 'include';   // Always send the HttpOnly cookie
     options.cache = 'no-store';
     options.headers = options.headers || {};
+    const csrf = window.getCsrfToken();
+    if (csrf) options.headers['X-CSRF-Token'] = csrf;
 
     // Fallback for Incognito/Safari where third-party cookies are blocked
     const token = window.getToken();

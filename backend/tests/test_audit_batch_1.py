@@ -41,3 +41,23 @@ def test_audit_019_requires_issuer_expiry_audience_and_subject():
     for key, value in (("iss", "https://wrong.example"), ("aud", "anon"), ("exp", 1)):
         with pytest.raises(HTTPException):
             decode_access_token(jwt.encode({**claims, key: value}, SECRET_KEY, algorithm="HS256"))
+
+
+def test_audit_001_cookie_csrf_requires_origin_and_matching_tokens():
+    from starlette.requests import Request
+    from auth import csrf_allowed, csrf_token, ALLOWED_ORIGINS
+    token = "synthetic-session"
+    csrf = csrf_token(token)
+    origin = sorted(ALLOWED_ORIGINS)[0]
+    def req(origin_value, header, cookie=csrf):
+        headers = [(b"cookie", f"sb_session={token}; sb_csrf={cookie}".encode())]
+        if origin_value:
+            headers.append((b"origin", origin_value.encode()))
+        if header:
+            headers.append((b"x-csrf-token", header.encode()))
+        return Request({"type": "http", "method": "POST", "path": "/api/invoices/x/approve", "headers": headers})
+    assert csrf_allowed(req(origin, csrf))
+    assert not csrf_allowed(req("https://untrusted.example", csrf))
+    assert not csrf_allowed(req(origin, None))
+    assert not csrf_allowed(req(origin, csrf, "wrong"))
+    assert not csrf_allowed(req(None, csrf))

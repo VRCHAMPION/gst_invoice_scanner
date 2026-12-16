@@ -2,6 +2,9 @@ import os
 import json
 import urllib.request
 import uuid
+import hashlib
+import hmac
+from urllib.parse import urlsplit
 from typing import List, Optional
 
 from cachetools import TTLCache, cached
@@ -85,6 +88,53 @@ def decode_access_token(token: str) -> dict:
         )
 
 
+CSRF_COOKIE = "sb_csrf"
+CSRF_HEADER = "X-CSRF-Token"
+ALLOWED_ORIGINS = {
+    "https://gst-invoice-scanner.vercel.app",
+    "https://gstinvoicescanner.netlify.app",
+}
+if not IS_PRODUCTION:
+    ALLOWED_ORIGINS.update(f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (8000, 5500))
+ALLOWED_ORIGINS.update(s.strip().rstrip("/") for s in os.getenv("EXTRA_ALLOWED_ORIGINS", "").split(",") if s.strip())
+
+
+def csrf_token(session_token: str) -> str:
+    return hmac.new(SECRET_KEY.encode(), ("csrf:" + session_token).encode(), hashlib.sha256).hexdigest()
+
+
+def trusted_origin(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if origin is None:
+        referer = request.headers.get("referer", "")
+        try:
+            parsed = urlsplit(referer)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+        except ValueError:
+            return False
+    return origin in ALLOWED_ORIGINS
+
+
+def csrf_allowed(request: Request) -> bool:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    token = request.cookies.get(COOKIE_NAME)
+    if request.url.path == "/api/auth/session":
+        # A fresh signed JWT in a JSON body is the bootstrap credential.
+        # Non-browser clients without cookies may exchange it directly.
+        if token or request.headers.get("origin") or request.headers.get("referer"):
+            return trusted_origin(request)
+        return request.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+    if not token:
+        return True
+    supplied = request.headers.get(CSRF_HEADER, "")
+    cookie = request.cookies.get(CSRF_COOKIE, "")
+    expected = csrf_token(token)
+    return (trusted_origin(request) and
+            hmac.compare_digest(supplied.encode(), expected.encode()) and
+            hmac.compare_digest(cookie.encode(), expected.encode()))
+
+
 # ── Cookie Helpers ────────────────────────────────────────────────────────────
 
 def set_auth_cookie(response: Response, token: str) -> None:
@@ -100,10 +150,18 @@ def set_auth_cookie(response: Response, token: str) -> None:
         samesite="none" if IS_PRODUCTION else "lax",
         path="/",
     )
+    value = csrf_token(token)
+    response.set_cookie(CSRF_COOKIE, value, max_age=COOKIE_MAX_AGE,
+                        httponly=True, secure=IS_PRODUCTION,
+                        samesite="none" if IS_PRODUCTION else "lax", path="/")
+    response.headers[CSRF_HEADER] = value
+    response.headers["Cache-Control"] = "no-store"
 
 
 def clear_auth_cookie(response: Response) -> None:
     """Delete the session cookie on logout."""
+    response.delete_cookie(CSRF_COOKIE, path="/", secure=IS_PRODUCTION,
+                           httponly=True, samesite="none" if IS_PRODUCTION else "lax")
     response.delete_cookie(
         key=COOKIE_NAME,
         httponly=True,
