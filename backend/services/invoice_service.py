@@ -214,11 +214,8 @@ def process_invoice_background(
         invoice.seller_gstin   = data.get("seller_gstin")
         invoice.buyer_name     = data.get("buyer_name")
         invoice.buyer_gstin    = data.get("buyer_gstin")
-        invoice.subtotal       = data.get("subtotal")
-        invoice.cgst           = data.get("cgst")
-        invoice.sgst           = data.get("sgst")
-        invoice.igst           = data.get("igst")
-        invoice.total          = data.get("total")
+        for field in ('subtotal', 'cgst', 'sgst', 'igst', 'total'):
+            setattr(invoice, field, decimal_value(data.get(field)))
         invoice.raw_json = data
         for row in data.get("items") or []:
             values = {key: (row.get(key) if key in ("serial_number", "description", "hsn_sac", "unit") else decimal_value(row.get(key))) for key in FIELDS}

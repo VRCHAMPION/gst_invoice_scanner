@@ -3,6 +3,7 @@ vendors.py - Vendor management endpoints
 """
 import uuid
 from typing import List
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -42,7 +43,7 @@ def _get_vendor_stats(vendor_gstin: str, company_id, db: Session) -> dict:
     ).group_by(Invoice.status).all()
 
     total_count = sum(r.count for r in results)
-    total_amount = sum((r.total or 0.0) for r in results if r.status == "APPROVED")
+    total_amount = sum((r.total or Decimal(0)) for r in results if r.status == "APPROVED")
     
     if total_count == 0:
         return {"score": None, "label": "New", "total_invoices": 0, "total_amount": 0.0, "approved_count": 0, "pending_count": 0}
@@ -71,7 +72,7 @@ def _get_vendor_stats(vendor_gstin: str, company_id, db: Session) -> dict:
         "score": score,
         "label": label,
         "total_invoices": approved, # maintain legacy behavior: vendors list shows approved count
-        "total_amount": float(total_amount),
+        "total_amount": total_amount,
         "approved_count": approved,
         "pending_count": pending
     }

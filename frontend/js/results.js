@@ -76,11 +76,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 seller_gstin: currentData.seller_gstin || null,
                 buyer_name: currentData.buyer_name || null,
                 buyer_gstin: currentData.buyer_gstin || null,
-                subtotal: currentData.subtotal || null,
-                cgst: currentData.cgst || null,
-                sgst: currentData.sgst || null,
-                igst: currentData.igst || null,
-                total: currentData.total || null};
+                subtotal: currentData.subtotal ?? null,
+                cgst: currentData.cgst ?? null,
+                sgst: currentData.sgst ?? null,
+                igst: currentData.igst ?? null,
+                total: currentData.total ?? null};
 
             saveEditBtn.disabled = true;
             saveEditBtn.textContent = 'Saving...';
@@ -169,7 +169,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const saveEdit = () => {
                 const newValue = isCurrency
-                    ? (parseFloat(input.value) || 0)
+                    ? (input.value.trim() || null)
                     : input.value.trim();
                 currentData[dataKey] = newValue;
                 element.classList.remove('editing');
@@ -362,6 +362,13 @@ function populateData(data) {
         const div = document.createElement('div');
         div.className = 'warning-card';
         div.innerHTML = `<span style="color: var(--secondary-accent); font-weight: 1000;">●</span> ${esc(String(warning).toUpperCase())}`;
+        issuesContainer.appendChild(div);
+    });
+
+    (health.passed_checks || []).forEach(check => {
+        const div = document.createElement('div');
+        div.className = 'issue-card';
+        div.textContent = '✓ ' + check;
         issuesContainer.appendChild(div);
     });
 

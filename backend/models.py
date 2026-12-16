@@ -74,11 +74,11 @@ class Invoice(Base):
     buyer_name       = Column(String)
     buyer_gstin      = Column(String)
 
-    subtotal         = Column(Float)
-    cgst             = Column(Float)
-    sgst             = Column(Float)
-    igst             = Column(Float)
-    total            = Column(Float)
+    subtotal         = Column(Numeric(18, 2))
+    cgst             = Column(Numeric(18, 2))
+    sgst             = Column(Numeric(18, 2))
+    igst             = Column(Numeric(18, 2))
+    total            = Column(Numeric(18, 2))
 
     status           = Column(String, default="PROCESSING")
     approval_status  = Column(String, nullable=True)
@@ -143,8 +143,8 @@ class Vendor(Base):
     company_id     = Column(UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False)
     gstin          = Column(String, nullable=False)
     name           = Column(String, nullable=False)
-    total_invoices = Column(Float, default=0)
-    total_amount   = Column(Float, default=0.0)
+    total_invoices = Column(Integer, default=0)
+    total_amount   = Column(Numeric(18, 2), default=0)
     created_at     = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at     = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 

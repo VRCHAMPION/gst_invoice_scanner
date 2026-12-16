@@ -3,6 +3,7 @@ import io
 import re
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from math import ceil
 from typing import Optional
 
@@ -92,11 +93,11 @@ class InvoiceUpdateRequest(BaseModel):
     seller_gstin: Optional[str] = None
     buyer_name: Optional[str] = None
     buyer_gstin: Optional[str] = None
-    subtotal: Optional[float] = None
-    cgst: Optional[float] = None
-    sgst: Optional[float] = None
-    igst: Optional[float] = None
-    total: Optional[float] = None
+    subtotal: Optional[Decimal] = None
+    cgst: Optional[Decimal] = None
+    sgst: Optional[Decimal] = None
+    igst: Optional[Decimal] = None
+    total: Optional[Decimal] = None
 
 
 class ManualInvoiceRequest(BaseModel):
@@ -106,11 +107,11 @@ class ManualInvoiceRequest(BaseModel):
     seller_gstin: Optional[str] = Field(default=None, max_length=15)
     buyer_name: Optional[str] = Field(default=None, max_length=200)
     buyer_gstin: Optional[str] = Field(default=None, max_length=15)
-    subtotal: Optional[float] = None
-    cgst: Optional[float] = None
-    sgst: Optional[float] = None
-    igst: Optional[float] = None
-    total: float = Field(gt=0)
+    subtotal: Optional[Decimal] = None
+    cgst: Optional[Decimal] = None
+    sgst: Optional[Decimal] = None
+    igst: Optional[Decimal] = None
+    total: Decimal = Field(gt=0)
 
 
 limiter = Limiter(key_func=rate_limit_key)
@@ -303,8 +304,8 @@ async def get_invoices(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     vendor: Optional[str] = None,
-    amount_min: Optional[float] = None,
-    amount_max: Optional[float] = None,
+    amount_min: Optional[Decimal] = None,
+    amount_max: Optional[Decimal] = None,
 ):
     """Get paginated invoice list with search and filters."""
     if not current_user.company_id:
@@ -385,11 +386,7 @@ async def create_manual_invoice(
         "seller_gstin": req.seller_gstin,
         "buyer_name": req.buyer_name,
         "buyer_gstin": req.buyer_gstin,
-        "subtotal": req.subtotal,
-        "cgst": req.cgst,
-        "sgst": req.sgst,
-        "igst": req.igst,
-        "total": req.total,
+        **{k: str(getattr(req, k)) if getattr(req, k) is not None else None for k in ("subtotal", "cgst", "sgst", "igst", "total")},
         "items": [],
         "manual_entry": True,
     }
@@ -474,7 +471,7 @@ async def update_invoice(
         setattr(invoice, field_name, value)
 
     raw = dict(invoice.raw_json or {})
-    raw.update(update_data)
+    raw.update(req.model_dump(mode="json", exclude_unset=True))
     invoice.raw_json = raw
     invoice.manually_verified = "true"
 
@@ -594,7 +591,7 @@ async def approve_invoice(
         ).first()
         if vendor:
             vendor.total_invoices += 1
-            vendor.total_amount += (invoice.total or 0.0)
+            vendor.total_amount += (invoice.total or Decimal(0))
 
     from models import Company
     company = db.query(Company).filter(Company.id == current_user.company_id).first()
@@ -646,7 +643,7 @@ async def delete_invoice(
         ).first()
         if vendor:
             vendor.total_invoices = max((vendor.total_invoices or 0) - 1, 0)
-            vendor.total_amount = max((vendor.total_amount or 0.0) - (invoice.total or 0.0), 0.0)
+            vendor.total_amount = max((vendor.total_amount or Decimal(0)) - (invoice.total or Decimal(0)), Decimal(0))
 
     db.delete(invoice)
     db.commit()

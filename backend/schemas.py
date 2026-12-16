@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -150,10 +151,10 @@ class ExportRequest(BaseModel):
     invoice_number: Optional[str] = None
     seller_name: Optional[str] = None
     invoice_date: Optional[str] = None
-    total: Optional[float] = None
-    cgst: Optional[float] = None
-    sgst: Optional[float] = None
-    igst: Optional[float] = None
+    total: Optional[Decimal] = None
+    cgst: Optional[Decimal] = None
+    sgst: Optional[Decimal] = None
+    igst: Optional[Decimal] = None
     status: Optional[str] = None
     health_score: Optional['HealthScoreOut'] = None
     # Allow any extra fields from the scan result payload
@@ -176,11 +177,11 @@ class InvoiceListItem(BaseModel):
     seller_gstin: Optional[str] = None
     buyer_name: Optional[str] = None
     buyer_gstin: Optional[str] = None
-    subtotal: Optional[float] = None
-    cgst: Optional[float] = None
-    sgst: Optional[float] = None
-    igst: Optional[float] = None
-    total: Optional[float] = None
+    subtotal: Optional[Decimal] = None
+    cgst: Optional[Decimal] = None
+    sgst: Optional[Decimal] = None
+    igst: Optional[Decimal] = None
+    total: Optional[Decimal] = None
     status: Optional[str] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None
@@ -220,11 +221,11 @@ class ScanStatusResponse(BaseModel):
     seller_gstin: Optional[str] = None
     buyer_name: Optional[str] = None
     buyer_gstin: Optional[str] = None
-    subtotal: Optional[float] = None
-    cgst: Optional[float] = None
-    sgst: Optional[float] = None
-    igst: Optional[float] = None
-    total: Optional[float] = None
+    subtotal: Optional[Decimal] = None
+    cgst: Optional[Decimal] = None
+    sgst: Optional[Decimal] = None
+    igst: Optional[Decimal] = None
+    total: Optional[Decimal] = None
     health_score: Optional[HealthScoreOut] = None
     model_config = {"extra": "allow"}
 
@@ -235,8 +236,8 @@ class ScanStatusResponse(BaseModel):
 
 class MonthlySpend(BaseModel):
     month: str
-    total: float
-    tax: float
+    total: Decimal
+    tax: Decimal
 
 
 class MonthlyCount(BaseModel):
@@ -246,13 +247,13 @@ class MonthlyCount(BaseModel):
 
 class SupplierSpend(BaseModel):
     name: str
-    total_spend: float
+    total_spend: Decimal
 
 
 class AnalyticsResponse(BaseModel):
     total_invoices: int
-    total_spend: float
-    total_tax: float
+    total_spend: Decimal
+    total_tax: Decimal
     monthly_spend: List[MonthlySpend]
     top_suppliers: List[SupplierSpend]
     monthly_invoice_count: List[MonthlyCount]
@@ -261,14 +262,14 @@ class AnalyticsResponse(BaseModel):
 class SupplierItc(BaseModel):
     seller_name: str
     seller_gstin: str
-    cgst: float
-    sgst: float
-    igst: float
-    total_itc: float
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total_itc: Decimal
 
 
 class ItcCurrentMonth(BaseModel):
-    total_itc: float
+    total_itc: Decimal
 
 
 class ItcSummaryResponse(BaseModel):
@@ -308,7 +309,7 @@ class VendorOut(BaseModel):
     gstin: str
     name: str
     total_invoices: int
-    total_amount: float
+    total_amount: Decimal
     trust_score: Optional[int] = None
     trust_label: Optional[str] = None
 
@@ -320,7 +321,7 @@ class VendorDetailOut(BaseModel):
     gstin: str
     name: str
     total_invoices: int
-    total_amount: float
+    total_amount: Decimal
     approved_invoices: int
     pending_invoices: int
     trust_score: Optional[int] = None
