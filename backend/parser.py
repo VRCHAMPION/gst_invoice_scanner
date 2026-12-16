@@ -15,13 +15,21 @@ os.environ["OMP_NUM_THREADS"] = "1"
 from groq import Groq
 import pytesseract
 import fitz  # PyMuPDF
-from line_items import parse_table, complete_item_taxes, cluster_words, row_text
-_GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-if not _GROQ_API_KEY:
-    raise ValueError("GROQ_API_KEY environment variable is missing")
-_GROQ_API_KEY = _GROQ_API_KEY.strip()
+from line_items import parse_table, complete_item_taxes, cluster_words, row_text, decimal_value
+from rules_parser import parse_header, tokenise, restore_field, FIELDS
+def external_ai_enabled():
+    return os.getenv("EXTERNAL_AI_ENABLED", "false").strip().lower() == "true"
 
-client = Groq(api_key=_GROQ_API_KEY, timeout=30.0, max_retries=0)
+
+def _groq_client():
+    if not external_ai_enabled():
+        raise RuntimeError("External AI disabled")
+    key = os.getenv("GROQ_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("External AI enabled without GROQ_API_KEY")
+    return Groq(api_key=key, timeout=30.0, max_retries=0)
+
+
 log = structlog.get_logger()
 
 # Windows users: uncomment and set tesseract path if needed
@@ -57,6 +65,28 @@ def _ocr_words(image):
         processed.close()
 
 
+def _header_text(words):
+    """Keep distant side-by-side party columns distinct."""
+    rows = cluster_words(words)
+    split_x = None
+    result = []
+    for row in rows:
+        text = row_text(row)
+        if any(label in text.lower() for label in ("seller", "supplier", "bill from")) and any(label in text.lower() for label in ("buyer", "bill to", "customer")):
+            buyer = next((w for w in row if str(w[4]).lower() in ("buyer", "customer")), None)
+            if buyer is None:
+                buyer = next((w for w in row if str(w[4]).lower() == "bill" and w[0] > row[0][0]+30), None)
+            if buyer:
+                split_x = buyer[0] - 4
+        if split_x is not None:
+            left = [w for w in row if w[0] < split_x]
+            right = [w for w in row if w[0] >= split_x]
+            if left and right:
+                text = row_text(left) + " | " + row_text(right)
+        result.append(text)
+    return result
+
+
 def extract_document(file_bytes, content_type):
     texts, items = [], []
     columns = None
@@ -75,13 +105,13 @@ def extract_document(file_bytes, content_type):
                     with Image.open(io.BytesIO(pix.tobytes("png"))) as image:
                         words = _ocr_words(image)
                     columns = None
-                texts.extend(row_text(row) for row in cluster_words(words))
+                texts.extend(_header_text(words))
                 parsed, columns = parse_table(words, columns)
                 items.extend(parsed)
     else:
         with Image.open(io.BytesIO(file_bytes)) as image:
             words = _ocr_words(image)
-        texts.extend(row_text(row) for row in cluster_words(words))
+        texts.extend(_header_text(words))
         items, _ = parse_table(words)
     return "\n".join(texts), items
 
@@ -97,6 +127,7 @@ def extract_raw_text(file_bytes, content_type):
 
 def _call_groq_with_retry(prompt: str, max_attempts: int = 3) -> str:
     """Call Groq API with exponential backoff on rate limit errors."""
+    client = _groq_client()
     delays = [2, 4, 8]
     
     for attempt in range(max_attempts):
@@ -125,78 +156,33 @@ def _call_groq_with_retry(prompt: str, max_attempts: int = 3) -> str:
 
 
 def extract_invoice_data(file_bytes: bytes, content_type: str) -> dict:
-    """Extract structured invoice data using OCR + LLM."""
-    
     try:
         raw_text, items = extract_document(file_bytes, content_type)
     except Exception as exc:
-        log.warning('document_extraction_failed', error_type=type(exc).__name__)
-        return {'status': 'failed', 'error': 'Invalid document or extraction limit exceeded.'}
-
-    if raw_text == "ERROR_CORRUPT_FILE":
-        return {"status": "failed", "error": "The uploaded PDF is corrupted or encrypted."}
-    if raw_text == "ERROR_EXTRACTION_FAILURE" or not raw_text.strip():
-        log.warning("ocr_empty_result")
+        log.warning("document_extraction_failed", error_type=type(exc).__name__)
+        return {"status": "failed", "error": "Invalid document or extraction limit exceeded."}
+    if not raw_text.strip():
         return {"status": "failed", "error": "Could not extract text from file."}
-
-    # Use Groq LLM to parse OCR text into structured JSON
-    # XML tags prevent prompt injection from malicious PDFs
-    prompt = f"""You are a JSON data extractor for Indian GST invoices. Extract invoice data from the text inside <raw_text> tags.
-Return ONLY valid JSON with exactly these keys (use null if not found):
-  "seller_name", "seller_gstin", "buyer_name", "buyer_gstin",
-  "invoice_number", "invoice_date", "subtotal", "cgst", "sgst", "igst", "total"
-
-Key rules:
-- "subtotal" = taxable value / net amount BEFORE taxes
-- "cgst" = Central GST amount (look for CGST, C-GST, Central Tax)
-- "sgst" = State GST amount (look for SGST, S-GST, State Tax, UTGST)
-- "igst" = Integrated GST (look for IGST, I-GST, Integrated Tax)
-- "total" = final grand total AFTER all taxes
-- Extract numeric values only (no currency symbols)
-- For GSTIN: 15-character alphanumeric code (e.g. 27ABCDE1234F1Z5)
-- invoice_date: preserve the exact format found (DD/MM/YYYY or DD-MM-YYYY)
-
-Example:
-Input: "ABC Tech GSTIN 27ABCDE1234F1Z5 Invoice INV-1045 Date 15-10-2024 To XYZ Corp GSTIN 27XYZAB5678C1Z2 Taxable Value 5000 CGST @9% 450 SGST @9% 450 Grand Total 5900"
-Output: {{"seller_name":"ABC Tech","seller_gstin":"27ABCDE1234F1Z5","buyer_name":"XYZ Corp","buyer_gstin":"27XYZAB5678C1Z2","invoice_number":"INV-1045","invoice_date":"15-10-2024","subtotal":5000.0,"cgst":450.0,"sgst":450.0,"igst":null,"total":5900.0}}
-
-<raw_text>
-{raw_text[:5000]}
-</raw_text>"""
-
-    try:
-        raw_json = _call_groq_with_retry(prompt)
-        
-        start_idx = raw_json.find('{')
-        end_idx = raw_json.rfind('}')
-
-        if start_idx == -1 or end_idx == -1:
-            log.error("llm_no_json_found")
-            raise ValueError("No JSON object found in response")
-
-        cleaned_json = raw_json[start_idx:end_idx + 1]
-        data = json.loads(cleaned_json)
-        data["status"] = "completed"
-
-        subtotal = data.get("subtotal") or 0
-        cgst     = data.get("cgst") or 0
-        sgst     = data.get("sgst") or 0
-        igst     = data.get("igst") or 0
-        total    = data.get("total") or 0
-
-        # Never invent a tax split when the place of supply is unknown.
-
-        # Auto-calculate total when LLM failed to extract it
-        if not data.get("total") and subtotal:
-            data["total"] = round(subtotal + cgst + sgst + igst, 2)
-
-        data['items'] = complete_item_taxes(items, data)
-        return data
-
-
-    except json.JSONDecodeError as e:
-        log.error("llm_json_decode_failed", error_type=type(e).__name__)
-        return {"status": "failed", "error": "Failed to parse OCR text into structured data."}
-    except Exception as e:
-        log.error("llm_parse_failed", error_type=type(e).__name__)
-        return {"status": "failed", "error": "Failed to parse invoice data."}
+    data = parse_header(raw_text)
+    missing = [k for k in FIELDS if data.get(k) is None]
+    if missing and external_ai_enabled():
+        redacted, mapping = tokenise(raw_text)
+        prompt = ("Extract only these missing invoice fields as JSON: " + ", ".join(missing)
+                  + ". Values must be opaque TOKEN_00000 identifiers, or space-separated identifiers; "
+                  "never guess or emit literal values. Return null when uncertain. Document:\n" + redacted)
+        try:
+            response = _call_groq_with_retry(prompt)
+            candidate = json.loads(response[response.index("{"):response.rindex("}")+1])
+            for field in missing:
+                value = restore_field(candidate.get(field), mapping)
+                if field in ("subtotal", "cgst", "sgst", "igst", "total"):
+                    number = decimal_value(value)
+                    value = str(number) if number is not None else None
+                if value:
+                    data[field] = value
+        except Exception as exc:
+            log.warning("external_extraction_failed", error_type=type(exc).__name__)
+    data["items"] = complete_item_taxes(items, data)
+    data["status"] = "completed"
+    data["missing_fields"] = [k for k in FIELDS if data.get(k) is None]
+    return data
