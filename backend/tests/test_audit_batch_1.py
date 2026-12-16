@@ -223,3 +223,19 @@ def test_audit_015_due_dates_never_used_as_invoice_dates():
     assert parse_header("Due Date: 20/12/2026")["invoice_date"] is None
     assert parse_header("Delivery Date: 20/12/2026\nOrder Date: 09/12/2026")["invoice_date"] is None
     assert parse_header("Invoice No: TEST-1 Date: 10/12/2026 Due Date: 20/12/2026")["invoice_date"] == "2026-12-10"
+
+
+def test_audit_018_malformed_export_items_return_422():
+    import pytest
+    from fastapi.testclient import TestClient
+    from main import app
+    from auth import get_current_user
+    from types import SimpleNamespace
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="test")
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            for items in ([1], "not a list", [{"description": {"invalid": True}}]):
+                response = client.post("/api/export?format=xlsx", json={"invoice_number": "TEST", "items": items})
+                assert response.status_code == 422, response.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
