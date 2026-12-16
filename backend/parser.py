@@ -16,7 +16,7 @@ from groq import Groq
 import pytesseract
 import fitz  # PyMuPDF
 from line_items import parse_table, complete_item_taxes, cluster_words, row_text, decimal_value
-from rules_parser import parse_header, tokenise, restore_field, FIELDS
+from rules_parser import parse_header, tokenise, restore_field, FIELDS, normalise_date
 def external_ai_enabled():
     return os.getenv("EXTERNAL_AI_ENABLED", "false").strip().lower() == "true"
 
@@ -182,6 +182,7 @@ def extract_invoice_data(file_bytes: bytes, content_type: str) -> dict:
                     data[field] = value
         except Exception as exc:
             log.warning("external_extraction_failed", error_type=type(exc).__name__)
+    data["invoice_date"] = normalise_date(data.get("invoice_date"))
     data["items"] = complete_item_taxes(items, data)
     data["status"] = "completed"
     data["missing_fields"] = [k for k in FIELDS if data.get(k) is None]

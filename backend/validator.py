@@ -66,6 +66,10 @@ def validate_mathematics(data: dict) -> dict:
             else:
                 sums[k] += v
     subtotal, cgst, sgst, igst, total = (d(data.get(k)) for k in ("subtotal", "cgst", "sgst", "igst", "total"))
+    seller, buyer = (str(data.get(k) or "") for k in ("seller_gstin", "buyer_gstin"))
+    same_state = len(seller) == 15 and len(buyer) == 15 and seller[:2].isdigit() and seller[:2] == buyer[:2]
+    if igst is None and ((cgst is not None and sgst is not None) or same_state):
+        igst = Decimal(0)
     if items:
         check("Subtotal mismatch", subtotal, sums["taxable_value"] if "taxable_value" in complete else None)
         for key, actual in (("cgst",cgst),("sgst",sgst),("igst",igst),("line_total",total)):
