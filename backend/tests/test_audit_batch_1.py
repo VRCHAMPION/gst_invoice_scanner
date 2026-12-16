@@ -278,11 +278,11 @@ def test_audit_022_edited_seller_creates_corrected_vendor():
         assert invoice.raw_json["seller_gstin"] == corrected.gstin
 
 
-def test_production_does_not_register_public_api_docs(monkeypatch):
+def test_production_does_not_register_public_api_docs(tmp_path):
     import os, subprocess, sys
     from pathlib import Path
     backend = Path(__file__).resolve().parents[1]
-    env = {**os.environ, "IS_PRODUCTION": "true", "DATABASE_URL": "sqlite://",
+    env = {**os.environ, "IS_PRODUCTION": "true", "DATABASE_URL": f"sqlite:///{tmp_path / 'docs-test.db'}",
            "SUPABASE_JWT_SECRET": "synthetic-test-key", "SUPABASE_URL": "https://test.invalid"}
     code = "from main import app; paths = {r.path for r in app.routes}; assert not paths & {'/docs', '/redoc', '/openapi.json', '/docs/oauth2-redirect'}"
     result = subprocess.run([sys.executable, "-c", code], cwd=backend, env=env, capture_output=True, text=True)
