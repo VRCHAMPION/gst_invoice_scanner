@@ -1,0 +1,21 @@
+name: Demo regression tests
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [fix/audit-privacy-line-items]
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m compileall -q backend
+      - run: pytest -q backend/tests/test_demo_regressions.py
+      - run: |
+          for file in frontend/js/*.js; do node --check "$file"; done
