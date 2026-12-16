@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, Request, Response, status
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from database import get_db
 from models import User
@@ -146,11 +147,14 @@ def _sync_user(user_id: str, email: str, payload: dict, db: Session) -> User:
         try:
             db.commit()
             db.refresh(user)
-        except Exception:
+        except IntegrityError:
             db.rollback()
-            user = db.query(User).filter(User.email == email).first()
+            user = db.query(User).filter(User.id == user_id).first()
             if not user:
-                raise HTTPException(status_code=500, detail="Failed to sync user profile")
+                raise HTTPException(status_code=409, detail="Account identity conflict")
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="Failed to sync user profile")
     return user
 
 
