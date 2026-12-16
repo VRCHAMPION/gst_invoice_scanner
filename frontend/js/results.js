@@ -96,6 +96,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     throw new Error(err.detail || 'Save failed');
                 }
 
+                const refreshed = await apiFetch(getApiUrl(`/api/invoices/${encodeURIComponent(currentData.id)}`));
+                if (!refreshed.ok) throw new Error('Saved, but could not refresh invoice. Reopen it from History.');
+                currentData = await refreshed.json();
+                results[currentIndex] = currentData;
+                populateData(currentData);
+                setupActions(currentData);
+
                 // Update sessionStorage with persisted data
                 if (isBatch) {
                     results[currentIndex] = currentData;

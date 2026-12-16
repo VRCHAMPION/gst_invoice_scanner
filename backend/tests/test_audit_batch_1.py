@@ -112,3 +112,29 @@ def test_audit_005_approval_requires_owner_override():
     user.role = "owner"
     enforce_approval_checks(invoice, user, errors, ApprovalRequest(override_reason="reviewed"))
     assert invoice.raw_json["approval_override"]["reason"] == "reviewed"
+
+
+def test_audit_009_rechecks_duplicate_after_edit():
+    import uuid
+    from datetime import date
+    from conftest import TestingSessionLocal
+    from models import Company, User, Invoice
+    from routers.invoices import refresh_duplicate_flag
+    with TestingSessionLocal() as db:
+        suffix = uuid.uuid4().hex
+        company = Company(name="duplicate-" + suffix)
+        db.add(company); db.flush()
+        user = User(email=suffix + "@example.com", role="owner", company_id=company.id)
+        db.add(user); db.flush()
+        fields = dict(company_id=company.id, uploaded_by=user.id, seller_gstin="27AABCU9603R1ZM", invoice_date=date.today().isoformat(), status="PENDING_REVIEW", raw_json={})
+        from validator import validate_gstin
+        fields["seller_gstin"] = next("27AABCU9603R1Z" + c for c in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" if validate_gstin("27AABCU9603R1Z" + c)["valid"])
+        original = Invoice(invoice_number="ABC-1", **fields)
+        edited = Invoice(invoice_number="ABC-2", **fields)
+        db.add_all([original, edited]); db.commit()
+        edited.invoice_number = " abc-1 "
+        assert refresh_duplicate_flag(db, edited).id == original.id
+        assert edited.is_duplicate == str(original.id)
+        edited.invoice_number = "ABC-3"
+        assert refresh_duplicate_flag(db, edited) is None
+        assert edited.is_duplicate is None

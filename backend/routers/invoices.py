@@ -464,6 +464,25 @@ async def get_invoice(
     return data
 
 
+def refresh_duplicate_flag(db, invoice):
+    existing = find_duplicate(db, invoice.company_id, invoice.invoice_number,
+                              invoice.seller_gstin, invoice.invoice_date, exclude_id=invoice.id)
+    raw = dict(invoice.raw_json or {})
+    invoice.is_duplicate = str(existing.id) if existing else None
+    if existing:
+        raw["review_reason"] = "DUPLICATE"
+        raw["_duplicate_info"] = {"original_invoice_id": str(existing.id), "message": "Matching invoice already exists"}
+    else:
+        raw.pop("_duplicate_info", None)
+        raw.pop("_user_accepted_duplicate", None)
+        if raw.get("review_reason") == "DUPLICATE":
+            raw.pop("review_reason", None)
+        if (invoice.error_message or "").startswith("Duplicate invoice"):
+            invoice.error_message = None
+    invoice.raw_json = raw
+    return existing
+
+
 @router.patch("/invoices/{invoice_id}", response_model=MessageResponse)
 async def update_invoice(
     invoice_id: str,
@@ -488,6 +507,8 @@ async def update_invoice(
     raw.update(req.model_dump(mode="json", exclude_unset=True))
     invoice.raw_json = raw
     invoice.manually_verified = "true"
+    db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
+    refresh_duplicate_flag(db, invoice)
 
     db.commit()
     return MessageResponse(message="Invoice updated successfully")
@@ -624,8 +645,11 @@ async def approve_invoice(
             detail=f"Cannot approve invoice with status: {invoice.status}. Only PENDING_REVIEW invoices can be approved.",
         )
 
-    company = db.query(Company).filter(Company.id == current_user.company_id).first()
-    enforce_approval_checks(invoice, current_user, approval_validation_errors(invoice, company), req)
+    company = db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
+    errors = approval_validation_errors(invoice, company)
+    if refresh_duplicate_flag(db, invoice):
+        errors.append("Duplicate invoice: matching seller, invoice number and financial year")
+    enforce_approval_checks(invoice, current_user, errors, req)
 
     invoice.status = "APPROVED"
     invoice.approval_status = "approved"
