@@ -28,7 +28,10 @@ window.clearToken = () => sessionStorage.removeItem('authToken');
 // The browser sends it automatically on every credentialed request.
 // No Authorization header is ever injected here.
 window.apiFetch = async (url, options = {}) => {
+    // Auth bootstrap uses native fetch, so waiting here cannot deadlock it.
+    if (window.authReady) await window.authReady;
     options.credentials = 'include';   // Always send the HttpOnly cookie
+    options.cache = 'no-store';
     options.headers = options.headers || {};
 
     // Fallback for Incognito/Safari where third-party cookies are blocked
@@ -41,8 +44,9 @@ window.apiFetch = async (url, options = {}) => {
     try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 90000); // 90s hard timeout to accommodate OCR + LLM
-        response = await fetch(url, { ...options, signal: controller.signal });
-        clearTimeout(timeoutId);
+        try {
+            response = await fetch(url, { ...options, signal: controller.signal });
+        } finally { clearTimeout(timeoutId); }
     } catch (err) {
         if (err.name === 'AbortError') {
             window._showNetworkError('Request timed out. The server is taking too long.');

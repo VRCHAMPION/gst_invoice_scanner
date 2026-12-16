@@ -5,13 +5,28 @@ let sortDesc = true;
 let vendors = [];
 
 document.addEventListener('DOMContentLoaded', async () => {
-    await fetchVendors();
-    await fetchInvoices();
+    const user = await window.authReady;
+    if (!user || !user.company_id) {
+        showHistoryError('Could not establish workspace session. Sign in and try again.');
+        return;
+    }
     setupFilters();
     setupSorting();
     setupBulkExport();
     setupAdvancedFilters();
+    await Promise.all([fetchVendors(), fetchInvoices()]);
 });
+
+function showHistoryError(message) {
+    document.getElementById('skeletonState').style.display = 'none';
+    document.querySelector('.table-container').style.display = 'none';
+    document.getElementById('emptyState').style.display = 'none';
+    const error = document.getElementById('historyError');
+    error.querySelector('span').textContent = message;
+    error.style.display = 'block';
+}
+
+let historyRequest = 0;
 
 async function fetchVendors() {
     try {
@@ -46,6 +61,8 @@ function populateVendorDropdown() {
 }
 
 async function fetchInvoices() {
+    const requestId = ++historyRequest;
+    document.getElementById('historyError').style.display = 'none';
     const skeletonState = document.getElementById('skeletonState');
     const tableContainer = document.querySelector('.table-container');
     
@@ -92,11 +109,12 @@ async function fetchInvoices() {
         params.append('limit', '1000');
         
         const url = getApiUrl('/api/invoices') + '?' + params.toString();
-        const response = await apiFetch(url);
+        const response = await apiFetch(url, {cache:'no-store'});
         
         if (!response.ok) throw new Error('FAILED TO FETCH INVOICES');
         
         const payload = await response.json();
+        if (requestId !== historyRequest) return;
         // /api/invoices returns a paginated object {items, total, page, pages}
         const data = Array.isArray(payload) ? payload : (payload.items || []);
         
@@ -114,10 +132,8 @@ async function fetchInvoices() {
 
         renderTable();
     } catch (error) {
-        console.error(error);
-        if (skeletonState) skeletonState.style.display = 'none';
-        if (tableContainer) tableContainer.style.display = 'block';
-        alert('ERROR LOADING HISTORY: ' + error.message);
+        if (requestId !== historyRequest) return;
+        showHistoryError('Could not load history. ' + error.message);
     }
 }
 
@@ -198,7 +214,7 @@ function renderTable() {
             <td class="data-font" style="color: var(--ink); font-weight: 800;">${formatCurrency(inv.total)}</td>
             <td>${pillHtml}</td>
             <td class="data-font" style="color: var(--muted);">${formatDate(inv.invoice_date)}</td>
-            <td class="data-font" style="color: var(--muted); font-size: 0.85rem;">${new Date(inv.created_at).toLocaleString('en-IN')}</td>
+            <td class="data-font" style="color: var(--muted); font-size: 0.85rem;">${esc(formatScanTime(inv.created_at))}</td>
             <td style="text-align: center;">
                 <button class="delete-history-btn" style="background: none; border: none; cursor: pointer; padding: 4px;" title="Delete Invoice">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -365,7 +381,7 @@ function setupBulkExport() {
                     inv.igst || 0,
                     inv.total || 0,
                     inv.status || '',
-                    new Date(inv.created_at).toISOString()
+                    csvCell(formatScanTime(inv.created_at))
                 ];
                 csvRows.push(row.join(','));
             });

@@ -34,12 +34,19 @@ async function checkAuth() {
     const isCallbackPage   = path.includes('auth-callback');
     const isSetPasswordPage = path.includes('set-password');
 
-    if (user && !sessionStorage.getItem('currentUser')) {
-        // Supabase session exists but no local profile — establish HttpOnly cookie + fetch profile
-        await _establishSession(session.access_token);
+    const cachedUser = JSON.parse(sessionStorage.getItem('currentUser') || 'null');
+    if (user && (!cachedUser || cachedUser.id !== user.id || window.getToken() !== session.access_token)) {
+        sessionStorage.removeItem('currentUser');
+        sessionStorage.removeItem('currentCompany');
+        const established = await _establishSession(session.access_token);
+        if (!established) throw new Error('Could not establish session. Please sign in again.');
     }
-
-    const currentUser = JSON.parse(sessionStorage.getItem('currentUser'));
+    if (!user) {
+        sessionStorage.removeItem('currentUser');
+        sessionStorage.removeItem('currentCompany');
+        window.clearToken();
+    }
+    const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || 'null');
 
     if (!user && !isLoginPage && !isRegisterPage && !isLandingPage && !isCallbackPage) {
         window.location.href = 'login.html';
@@ -55,9 +62,13 @@ async function checkAuth() {
         window.location.href = 'onboarding.html';
         return;
     }
+    return currentUser;
 }
 
-checkAuth();
+window.authReady = checkAuth().catch(error => {
+    window._showNetworkError(error.message);
+    return null;
+});
 
 // ── Auth State Listener ───────────────────────────────────────────────────────
 _supabase.auth.onAuthStateChange(async (event, session) => {
@@ -145,7 +156,8 @@ function getCurrentUser() {
     return JSON.parse(sessionStorage.getItem('currentUser'));
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+    await window.authReady;
     const user = getCurrentUser();
     if (user) {
         document.querySelectorAll('.display-user-name').forEach(el => {

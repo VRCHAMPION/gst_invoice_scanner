@@ -69,3 +69,13 @@ function animateCounterValue(id, target) {
     el.dataset.type = 'currency';
     animateCounter(el, target);
 }
+
+
+// Legacy API timestamps were naive UTC; never interpret them as local time.
+function formatScanTime(value) {
+    if (!value) return '-';
+    let raw = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw)) raw = raw.replace(' ', 'T') + 'Z';
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? '-' : parsed.toLocaleString('en-IN');
+}
