@@ -55,6 +55,8 @@ def decode_access_token(token: str) -> dict:
                 SECRET_KEY,
                 algorithms=["HS256"],
                 audience="authenticated",
+                issuer=f"{SUPABASE_URL}/auth/v1",
+                options={"require_exp": True, "require_iss": True, "require_aud": True, "require_sub": True},
             )
         else:
             # Asymmetric token (ES256, RS256, etc.)
@@ -70,6 +72,8 @@ def decode_access_token(token: str) -> dict:
                 key,
                 algorithms=["RS256", "ES256", "EdDSA"],
                 audience="authenticated",
+                issuer=f"{SUPABASE_URL}/auth/v1",
+                options={"require_exp": True, "require_iss": True, "require_aud": True, "require_sub": True},
             )
             
     except JWTError as e:
@@ -131,10 +135,14 @@ def _sync_user(user_id: str, email: str, payload: dict, db: Session) -> User:
     Look up the user in the local DB. If not found, create them (JIT sync).
     The local user UUID always matches the Supabase Auth UUID (sub claim).
     """
+    try:
+        user_id = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid token subject")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         user = User(
-            id=uuid.UUID(user_id),
+            id=user_id,
             email=email,
             name=(
                 payload.get("user_metadata", {}).get("full_name")
