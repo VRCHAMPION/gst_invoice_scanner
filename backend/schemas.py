@@ -109,6 +109,13 @@ class CompanyOut(BaseModel):
 
 
 class CompanyUpdate(BaseModel):
+    gstin: Optional[str] = Field(None, max_length=32)
+
+    @field_validator("gstin")
+    @classmethod
+    def optional_gstin(cls, v):
+        return _validate_gstin_field(v) if v and v.strip() else None
+
     webhook_url: Optional[str] = Field(None, max_length=1000)
 
     @field_validator("webhook_url")

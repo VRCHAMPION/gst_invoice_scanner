@@ -72,18 +72,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const closeSettingsBtn = document.getElementById('closeSettingsBtn');
     const settingsForm = document.getElementById('settingsForm');
     const settingsWebhookUrl = document.getElementById('settingsWebhookUrl');
+    const settingsGstin = document.getElementById('settingsGstin');
 
     if (openSettingsBtn && settingsModal) {
         openSettingsBtn.addEventListener('click', async () => {
             // Fetch current company settings to pre-fill
             try {
                 const response = await apiFetch(getApiUrl('/api/companies'), );
+                if (!response.ok) throw new Error('Could not load workspace settings');
                 const companies = await response.json();
                 if (companies.length > 0) {
                     settingsWebhookUrl.value = companies[0].webhook_url || '';
+                    if (settingsGstin) settingsGstin.value = companies[0].gstin || '';
+                } else {
+                    throw new Error('Workspace not found');
                 }
             } catch (err) {
-                console.error('Failed to load settings:', err);
+                alert(err.message);
+                return;
             }
             settingsModal.style.display = 'flex';
         });
@@ -99,15 +105,19 @@ document.addEventListener('DOMContentLoaded', () => {
         settingsForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             const data = {
-                webhook_url: settingsWebhookUrl.value.trim() || null
+                webhook_url: settingsWebhookUrl.value.trim() || null,
+                ...(settingsGstin ? {gstin: settingsGstin.value.trim().toUpperCase() || null} : {})
             };
 
             try {
-                await apiFetch(getApiUrl('/api/companies/me'), {
+                const response = await apiFetch(getApiUrl('/api/companies/me'), {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json'},
                     body: JSON.stringify(data)
                 });
+                const saved = await response.json();
+                if (!response.ok) throw new Error(Array.isArray(saved.detail) ? saved.detail.map(e => e.msg).join('; ') : (saved.detail || 'Settings update failed'));
+                sessionStorage.setItem('currentCompany', JSON.stringify(saved));
                 alert('Workspace settings saved successfully.');
                 settingsModal.style.display = 'none';
             } catch (error) {

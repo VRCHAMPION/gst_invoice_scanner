@@ -103,3 +103,45 @@ def test_vendor_uses_valid_seller_gstin_and_hides_invalid_legacy():
         assert vendors[0].gstin == "27AABCS1429B1ZU"
         assert vendors[0].name == "Correct seller"
         assert db.query(Vendor).filter_by(company_id=company.id).count() == 2
+
+
+from auth import get_current_user
+from main import app
+from models import User
+from schemas import CompanyUpdate
+from pydantic import ValidationError
+
+
+def test_workspace_gstin_settings_owner_and_blank(client):
+    with TestingSessionLocal() as db:
+        company, owner, _ = _seed(db, None)
+        cid, uid = company.id, owner.id
+        employee = User(email=uuid.uuid4().hex+"@example.com", name="Employee", role="employee", company_id=cid)
+        db.add(employee)
+        db.commit()
+        eid = employee.id
+        def auth_as(user_id):
+            app.dependency_overrides[get_current_user] = lambda: db.get(User, user_id)
+        auth_as(eid)
+        assert client.patch("/api/companies/me", json={"gstin":"27AABCS1429B1ZU"}).status_code == 403
+        auth_as(uid)
+        assert client.patch("/api/companies/me", json={"gstin":"27AABCS1429B1ZB"}).status_code == 422
+        response = client.patch("/api/companies/me", json={"gstin":"27AABCS1429B1ZU"})
+        assert response.status_code == 200, response.text
+        assert response.json()["gstin"] == "27AABCS1429B1ZU"
+        response = client.patch("/api/companies/me", json={"gstin":""})
+        assert response.status_code == 200 and response.json()["gstin"] is None
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_null_workspace_does_not_require_mismatch_review(monkeypatch):
+    monkeypatch.setattr(database, "SessionLocal", TestingSessionLocal)
+    extraction = parse_header(LIVE_TEXT)
+    extraction["status"] = "completed"
+    monkeypatch.setattr(invoice_service, "extract_invoice_data", lambda *args: extraction.copy())
+    with TestingSessionLocal() as db:
+        company, user, invoice = _seed(db, None)
+        job, uid, cid = invoice.job_id, user.id, company.id
+        invoice_service.process_invoice_background(job, b"fixture", "application/pdf", uid, cid)
+        db.expire_all()
+        assert asyncio.run(get_scan_status(job, user, db)).status == "PENDING_REVIEW"
