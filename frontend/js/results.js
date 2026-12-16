@@ -395,11 +395,23 @@ function setupActions(data) {
         approveBtn.addEventListener('click', async () => {
             if (!confirm('Approve this invoice?')) return;
             try {
-                const response = await apiFetch(getApiUrl(`/api/invoices/${data.id}/approve`), {
-                    method: 'POST'});
+                const url = getApiUrl(`/api/invoices/${data.id}/approve`);
+                let response = await apiFetch(url, {method: 'POST'});
+                if (response.status === 409) {
+                    const err = await response.json();
+                    const detail = err.detail || {};
+                    const issues = (detail.issues || []).join('\n');
+                    if (!detail.owner_override_required || getCurrentUser()?.role !== 'owner') {
+                        throw new Error([detail.message || 'Approval blocked', issues].filter(Boolean).join('\n'));
+                    }
+                    const reason = prompt('Owner override required:\n' + issues + '\nEnter a reason to approve anyway:');
+                    if (!reason?.trim()) return;
+                    response = await apiFetch(url, {method: 'POST', headers: {'Content-Type':'application/json'},
+                        body: JSON.stringify({override_reason: reason.trim()})});
+                }
                 if (!response.ok) {
                     const err = await response.json();
-                    throw new Error(err.detail || 'Approval failed');
+                    throw new Error(err.detail?.message || (typeof err.detail === 'string' ? err.detail : 'Approval failed'));
                 }
                 data.status = 'APPROVED';
                 populateData(data);

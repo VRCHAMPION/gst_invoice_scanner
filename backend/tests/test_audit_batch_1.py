@@ -90,3 +90,25 @@ def test_audit_004_pixel_and_page_limits(monkeypatch):
         data = doc.tobytes()
     with pytest.raises(ValueError):
         extract_document(data, "application/pdf")
+
+
+def test_audit_005_approval_requires_owner_override():
+    import uuid, pytest
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from routers.invoices import ApprovalRequest, enforce_approval_checks, approval_validation_errors
+    invoice = SimpleNamespace(raw_json={}, invoice_number="TEST", invoice_date="invalid",
+        seller_name="Seller", seller_gstin=None, buyer_name="Buyer", buyer_gstin=None,
+        subtotal=100, cgst=9, sgst=9, igst=0, total=None)
+    errors = approval_validation_errors(invoice, None)
+    assert errors
+    user = SimpleNamespace(id=uuid.uuid4(), role="employee")
+    with pytest.raises(HTTPException) as exc:
+        enforce_approval_checks(invoice, user, errors, None)
+    assert exc.value.status_code == 409
+    with pytest.raises(HTTPException) as exc:
+        enforce_approval_checks(invoice, user, errors, ApprovalRequest(override_reason="reviewed"))
+    assert exc.value.status_code == 403
+    user.role = "owner"
+    enforce_approval_checks(invoice, user, errors, ApprovalRequest(override_reason="reviewed"))
+    assert invoice.raw_json["approval_override"]["reason"] == "reviewed"

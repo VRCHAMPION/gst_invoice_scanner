@@ -579,12 +579,41 @@ async def export_invoice(
     )
 
 
+class ApprovalRequest(BaseModel):
+    override_reason: Optional[str] = Field(default=None, min_length=1, max_length=500)
+
+
+def approval_validation_errors(invoice, company):
+    data = dict(invoice.raw_json or {})
+    for key in ("invoice_number", "invoice_date", "seller_name", "seller_gstin",
+                "buyer_name", "buyer_gstin", "subtotal", "cgst", "sgst", "igst", "total"):
+        data[key] = getattr(invoice, key)
+    errors = list(calculate_health_score(data)["issues"])
+    if company and company.gstin and company.gstin not in (invoice.seller_gstin, invoice.buyer_gstin):
+        errors.append("Workspace GSTIN matches neither invoice party")
+    return errors
+
+
+def enforce_approval_checks(invoice, current_user, errors, req):
+    reason = (req.override_reason or "").strip() if req else ""
+    if reason and current_user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only owners can override validation")
+    if errors and not reason:
+        raise HTTPException(status_code=409, detail={"message": "Invoice validation failed",
+                                                    "issues": errors, "owner_override_required": True})
+    if errors:
+        invoice.raw_json = {**(invoice.raw_json or {}), "approval_override": {
+            "reason": reason, "issues": errors, "user_id": str(current_user.id),
+            "at": datetime.utcnow().isoformat() + "Z"}}
+
+
 @router.post("/invoices/{invoice_id}/approve", response_model=MessageResponse)
 async def approve_invoice(
     invoice_id: str,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    req: Optional[ApprovalRequest] = None,
 ):
     """Approve a pending invoice."""
     invoice = _get_authorized_invoice(invoice_id, current_user, db)
@@ -594,6 +623,9 @@ async def approve_invoice(
             status_code=400,
             detail=f"Cannot approve invoice with status: {invoice.status}. Only PENDING_REVIEW invoices can be approved.",
         )
+
+    company = db.query(Company).filter(Company.id == current_user.company_id).first()
+    enforce_approval_checks(invoice, current_user, approval_validation_errors(invoice, company), req)
 
     invoice.status = "APPROVED"
     invoice.approval_status = "approved"
@@ -609,8 +641,6 @@ async def approve_invoice(
             vendor.total_invoices += 1
             vendor.total_amount += (invoice.total or Decimal(0))
 
-    from models import Company
-    company = db.query(Company).filter(Company.id == current_user.company_id).first()
     if company and company.webhook_url:
         payload = dict(invoice.raw_json or {})
         payload["id"] = str(invoice.id)
