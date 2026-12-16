@@ -145,3 +145,25 @@ def test_null_workspace_does_not_require_mismatch_review(monkeypatch):
         invoice_service.process_invoice_background(job, b"fixture", "application/pdf", uid, cid)
         db.expire_all()
         assert asyncio.run(get_scan_status(job, user, db)).status == "PENDING_REVIEW"
+
+
+from datetime import datetime
+from schemas import InvoiceListItem
+from routers.invoices import clean_upload_filename
+
+
+def test_original_filename_metadata():
+    with TestingSessionLocal() as db:
+        company, user, invoice = _seed(db, None)
+        invoice.original_filename = clean_upload_filename("C:\\fakepath\\sample_gst_invoice_demo.pdf")
+        db.commit()
+        assert InvoiceListItem.model_validate(invoice).original_filename == "sample_gst_invoice_demo.pdf"
+        assert clean_upload_filename("../../demo.pdf") == "demo.pdf"
+        assert clean_upload_filename(None) is None
+
+
+def test_scan_timestamp_has_explicit_utc_offset():
+    with TestingSessionLocal() as db:
+        _, _, invoice = _seed(db, None)
+        invoice.created_at = datetime(2026, 12, 16, 20, 35)
+        assert InvoiceListItem.model_validate(invoice).model_dump(mode="json")["created_at"] == "2026-12-16T20:35:00+00:00"

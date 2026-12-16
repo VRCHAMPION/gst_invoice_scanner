@@ -441,7 +441,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (st === 'SUCCESS')    pillClass = 'st-success';
                 else if (st === 'FAILED') pillClass = 'st-failed';
 
-                const fileName = inv.seller_name ? `${inv.seller_name}_${inv.invoice_number || inv.id}` : `SCAN_DATA_${inv.id}`;
+                const fileName = inv.original_filename || inv.invoice_number || inv.seller_name || "Filename unavailable (legacy scan)";
                 
                 const itemHTML = `
                     <div class="recent-item">

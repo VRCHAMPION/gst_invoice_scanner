@@ -176,6 +176,7 @@ class InvoiceListItem(BaseModel):
     """Lightweight invoice schema for list views — excludes raw_json."""
     id: uuid.UUID
     job_id: Optional[str] = None
+    original_filename: Optional[str] = None
     company_id: uuid.UUID
     uploaded_by: uuid.UUID
     invoice_number: Optional[str] = None

@@ -64,6 +64,13 @@ def rate_limit_key(request: Request) -> str:
     return get_remote_address(request)
 
 
+def clean_upload_filename(value):
+    """Keep display metadata only, never a client path or control characters."""
+    name = re.split(r"[/\\]", str(value or ""))[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    return name[:255] or None
+
+
 def _csv_safe(value) -> str:
     """Neutralise spreadsheet formulas (=, +, -, @, tab, CR) in exported cells."""
     text = "" if value is None else str(value)
@@ -194,9 +201,11 @@ async def scan_invoice(
         raise HTTPException(status_code=413, detail="Payload too large")
 
     job_id = str(uuid.uuid4())
+    original_filename = clean_upload_filename(file.filename)
 
     placeholder = Invoice(
         job_id=job_id,
+        original_filename=original_filename,
         company_id=current_user.company_id,
         uploaded_by=current_user.id,
         status="PROCESSING",
@@ -248,6 +257,7 @@ async def get_scan_status(
 
     data = dict(invoice.raw_json or {})
     data["id"] = str(invoice.id)
+    data["original_filename"] = invoice.original_filename
     data["status"] = invoice.status
     data["is_duplicate"] = invoice.is_duplicate
     data["error_message"] = invoice.error_message
@@ -285,7 +295,7 @@ async def keep_invoice(
     from services.invoice_service import _create_or_update_vendor
     _create_or_update_vendor(db, current_user.company_id, invoice.seller_gstin, invoice.seller_name)
     invalidate_company_cache(current_user.company_id)
-    return ScanStatusResponse(**{**raw, "id": str(invoice.id), "status": invoice.status,
+    return ScanStatusResponse(**{**raw, "id": str(invoice.id), "original_filename": invoice.original_filename, "status": invoice.status,
         "is_duplicate": invoice.is_duplicate, "error_message": invoice.error_message,
         "health_score": calculate_health_score(raw)})
 
@@ -500,7 +510,9 @@ async def export_invoice(
     current_user: User = Depends(get_current_user),
     format: str = 'csv',
 ):
-    """Export invoice data as CSV."""
+    """Export invoice data as CSV or Excel."""
+    if format not in ("csv", "xlsx"):
+        raise HTTPException(status_code=400, detail="Unsupported export format")
     health = req.health_score
     if isinstance(health, dict):
         health_score_val = health.get("score", "N/A")

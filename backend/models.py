@@ -67,6 +67,7 @@ class Invoice(Base):
     company_id       = Column(UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False)
     uploaded_by      = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
 
+    original_filename = Column(String(255), nullable=True)
     invoice_number   = Column(String, index=True)
     invoice_date     = Column(String)
     seller_name      = Column(String, index=True)
