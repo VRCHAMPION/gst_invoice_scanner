@@ -1,5 +1,24 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const rawData = JSON.parse(sessionStorage.getItem('lastScanResults'));
+async function loadResultData() {
+    const user = await window.authReady;
+    if (!user?.company_id) throw new Error('Sign in to view invoices.');
+    const id = new URLSearchParams(window.location.search).get('id');
+    if (id) {
+        const response = await apiFetch(getApiUrl(`/api/invoices/${encodeURIComponent(id)}`));
+        if (!response.ok) throw new Error('Unable to retrieve invoice details');
+        return await response.json();
+    }
+    return JSON.parse(sessionStorage.getItem('lastScanResults'));
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    let rawData;
+    try {
+        rawData = await loadResultData();
+    } catch (error) {
+        alert(error.message);
+        window.location.href = 'history.html';
+        return;
+    }
     if (!rawData) {
         window.location.href = 'index.html';
         return;
@@ -95,6 +114,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     const err = await response.json();
                     throw new Error(err.detail || 'Save failed');
                 }
+
+                const refreshed = await apiFetch(getApiUrl(`/api/invoices/${encodeURIComponent(currentData.id)}`));
+                if (!refreshed.ok) throw new Error('Saved, but could not refresh invoice. Reopen it from History.');
+                currentData = await refreshed.json();
+                results[currentIndex] = currentData;
+                populateData(currentData);
+                setupActions(currentData);
 
                 // Update sessionStorage with persisted data
                 if (isBatch) {
@@ -395,11 +421,23 @@ function setupActions(data) {
         approveBtn.addEventListener('click', async () => {
             if (!confirm('Approve this invoice?')) return;
             try {
-                const response = await apiFetch(getApiUrl(`/api/invoices/${data.id}/approve`), {
-                    method: 'POST'});
+                const url = getApiUrl(`/api/invoices/${data.id}/approve`);
+                let response = await apiFetch(url, {method: 'POST'});
+                if (response.status === 409) {
+                    const err = await response.json();
+                    const detail = err.detail || {};
+                    const issues = (detail.issues || []).join('\n');
+                    if (!detail.owner_override_required || getCurrentUser()?.role !== 'owner') {
+                        throw new Error([detail.message || 'Approval blocked', issues].filter(Boolean).join('\n'));
+                    }
+                    const reason = prompt('Owner override required:\n' + issues + '\nEnter a reason to approve anyway:');
+                    if (!reason?.trim()) return;
+                    response = await apiFetch(url, {method: 'POST', headers: {'Content-Type':'application/json'},
+                        body: JSON.stringify({override_reason: reason.trim()})});
+                }
                 if (!response.ok) {
                     const err = await response.json();
-                    throw new Error(err.detail || 'Approval failed');
+                    throw new Error(err.detail?.message || (typeof err.detail === 'string' ? err.detail : 'Approval failed'));
                 }
                 data.status = 'APPROVED';
                 populateData(data);

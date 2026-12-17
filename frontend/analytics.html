@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Analytics Dashboard | GST Invoice Scanner</title>
-    <meta name="description" content="Track your GST invoice analytics — total ITC claimed, health score trends, and compliance insights across all scanned invoices." />
+    <meta name="description" content="Track your GST invoice analytics — estimated inward GST, health score trends, and compliance insights across all scanned invoices." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="css/style.css?v=2.0">
@@ -208,7 +208,7 @@
                     <div class="stat-value" id="totalTax">₹0</div>
                 </div>
                 <div class="stat-card animate-fade-up stagger-4" style="border-left-color: var(--primary-accent);">
-                    <div class="stat-label">ITC eligible</div>
+                    <div class="stat-label">Estimated inward GST</div>
                     <div class="stat-value" id="totalItc">₹0</div>
                 </div>
             </div>
@@ -253,10 +253,10 @@
 
         <!-- ITC Calculator Section -->
         <section class="animate-fade-up">
-            <h2 class="brand-font mb-2">ITC eligibility tracker REAL TIME </h2>
+            <h2 class="brand-font mb-2">Estimated inward GST tracker </h2>
             <div class="stat-grid mb-2">
                 <div class="stat-card" style="background: #00ff8808; border-left-color: var(--success);">
-                    <div class="stat-label">Current month ITC</div>
+                    <div class="stat-label">Current month inward GST</div>
                     <div class="stat-value" id="currentMonthItc">₹0</div>
                 </div>
                 <div class="stat-card stagger-1">
@@ -274,7 +274,7 @@
                 </div>
             </div>
 
-            <h3 class="brand-font mt-2 mb-1" style="font-size: 0.9rem;">Supplier ITC breakdown</h3>
+            <h3 class="brand-font mt-2 mb-1" style="font-size: 0.9rem;">Supplier inward GST breakdown</h3>
             <div class="table-container">
                 <table>
                     <thead>
@@ -284,7 +284,7 @@
                             <th>CGST</th>
                             <th>SGST</th>
                             <th>IGST</th>
-                            <th>Total ITC</th>
+                            <th>Total inward GST</th>
                         </tr>
                     </thead>
                     <tbody id="itcTableBody">

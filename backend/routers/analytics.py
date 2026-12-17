@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
 from threading import Lock
 from typing import Dict, Any
 
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user
 from database import get_db
-from models import Invoice, User
+from models import Invoice, User, Company
 from schemas import (
     AnalyticsResponse, ItcSummaryResponse,
     MonthlySpend, MonthlyCount, SupplierSpend,
@@ -137,75 +138,45 @@ async def get_itc_summary(
             supplier_breakdown=[],
         )
 
-    company_id = str(current_user.company_id)
-
-    with _cache_lock:
-        if company_id in _itc_cache:
-            return _itc_cache[company_id]
-
-    result = _build_itc_summary(db, current_user.company_id)
-
-    with _cache_lock:
-        _itc_cache[company_id] = result
-
-    return result
+    # Recompute: workspace GSTIN and calendar period can change independently of invoice mutations.
+    return _build_itc_summary(db, current_user.company_id)
 
 
-def _build_itc_summary(db: Session, company_id) -> ItcSummaryResponse:
-    now = datetime.utcnow()
+def _month_bounds(year, month):
+    start = date(year, month, 1)
+    end = date(year + (month == 12), 1 if month == 12 else month + 1, 1)
+    return start.isoformat(), end.isoformat()
 
-    def _tax_sum(year: int, month: int) -> float:
-        return db.query(
-            func.sum(_tax_sum_expr())
-        ).filter(
-            Invoice.company_id == company_id,
-            Invoice.status == "APPROVED",
-            extract("year", Invoice.created_at) == year,
-            extract("month", Invoice.created_at) == month,
-        ).scalar() or 0
 
-    curr_month = _tax_sum(now.year, now.month)
-    prev_month_num = now.month - 1 if now.month > 1 else 12
-    prev_year_num = now.year if now.month > 1 else now.year - 1
-    prev_month = _tax_sum(prev_year_num, prev_month_num)
-
-    if prev_month > 0:
-        pct_change = round(((curr_month - prev_month) / prev_month) * 100, 1)
-    elif curr_month > 0:
-        pct_change = 100.0
-    else:
-        pct_change = 0.0
-
-    suppliers = db.query(
-        Invoice.seller_name,
-        Invoice.seller_gstin,
+def _build_itc_summary(db: Session, company_id, today=None) -> ItcSummaryResponse:
+    now = today or datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    company = db.query(Company).filter(Company.id == company_id).first()
+    gstin = company.gstin if company else None
+    disclaimer = ("Estimated inward GST by invoice date (IST); excludes sales and does not establish "
+                  "statutory ITC eligibility. Invalid or missing invoice dates are excluded.")
+    if not gstin:
+        return ItcSummaryResponse(current_month=ItcCurrentMonth(total_itc=0), percentage_change=0,
+            disclaimer="Set a workspace GSTIN to estimate inward GST.", supplier_breakdown=[])
+    base = db.query(Invoice).filter(Invoice.company_id == company_id,
+        Invoice.status == "APPROVED", func.upper(func.trim(Invoice.buyer_gstin)) == gstin.upper(),
+        Invoice.seller_gstin.isnot(None), func.upper(func.trim(Invoice.seller_gstin)) != gstin.upper())
+    def month_query(year, month):
+        first, last = _month_bounds(year, month)
+        return base.filter(Invoice.invoice_date >= first, Invoice.invoice_date < last)
+    current = month_query(now.year, now.month)
+    previous = month_query(now.year if now.month > 1 else now.year - 1, now.month - 1 if now.month > 1 else 12)
+    curr_month = current.with_entities(func.sum(_tax_sum_expr())).scalar() or 0
+    prev_month = previous.with_entities(func.sum(_tax_sum_expr())).scalar() or 0
+    pct_change = round(float((curr_month - prev_month) / prev_month * 100), 1) if prev_month else (100.0 if curr_month else 0.0)
+    suppliers = current.with_entities(
+        Invoice.seller_name, Invoice.seller_gstin,
         func.sum(func.coalesce(Invoice.cgst, 0)).label("cgst"),
         func.sum(func.coalesce(Invoice.sgst, 0)).label("sgst"),
         func.sum(func.coalesce(Invoice.igst, 0)).label("igst"),
         func.sum(_tax_sum_expr()).label("total_itc"),
-    ).filter(
-        Invoice.company_id == company_id,
-        Invoice.status == "APPROVED",
-        extract("year", Invoice.created_at) == now.year,
-        extract("month", Invoice.created_at) == now.month,
-        Invoice.seller_name.isnot(None),
     ).group_by(Invoice.seller_name, Invoice.seller_gstin).all()
-
-    supplier_breakdown = [
-        SupplierItc(
-            seller_name=s.seller_name,
-            seller_gstin=s.seller_gstin or "UNKNOWN",
-            cgst=s.cgst or 0,
-            sgst=s.sgst or 0,
-            igst=s.igst or 0,
-            total_itc=s.total_itc or 0,
-        )
-        for s in suppliers
-    ]
-
-    return ItcSummaryResponse(
-        current_month=ItcCurrentMonth(total_itc=curr_month),
-        percentage_change=pct_change,
-        disclaimer="ITC estimates based on current scans and successfully processed invoices.",
-        supplier_breakdown=supplier_breakdown,
-    )
+    return ItcSummaryResponse(current_month=ItcCurrentMonth(total_itc=curr_month), percentage_change=pct_change,
+        disclaimer=disclaimer, supplier_breakdown=[
+            SupplierItc(seller_name=s.seller_name or "Unknown supplier", seller_gstin=s.seller_gstin,
+                        cgst=s.cgst or 0, sgst=s.sgst or 0, igst=s.igst or 0, total_itc=s.total_itc or 0)
+            for s in suppliers])

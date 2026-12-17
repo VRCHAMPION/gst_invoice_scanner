@@ -5,7 +5,7 @@ sqlalchemy==2.0.48
 psycopg2-binary==2.9.11
 pydantic[email]==2.12.5
 python-dotenv==1.2.2
-python-multipart==0.0.22
+python-multipart==0.0.27
 slowapi==0.1.9
 openpyxl==3.1.5
 python-jose[cryptography]==3.5.0
@@ -14,7 +14,7 @@ groq==0.13.1
 httpx==0.28.1
 pytesseract==0.3.13
 pymupdf==1.27.2.2
-pillow==12.1.1
+pillow==12.2.0
 email-validator==2.3.0
 cachetools==7.0.5
 structlog==25.5.0

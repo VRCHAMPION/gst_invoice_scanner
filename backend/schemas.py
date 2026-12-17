@@ -164,6 +164,7 @@ class ExportRequest(BaseModel):
     igst: Optional[Decimal] = None
     status: Optional[str] = None
     health_score: Optional['HealthScoreOut'] = None
+    items: Optional[List[Dict[str, str | int | float | None]]] = Field(default=None, max_length=1000)
     # Allow any extra fields from the scan result payload
     model_config = {"extra": "allow"}
 
@@ -208,6 +209,8 @@ class PaginatedInvoices(BaseModel):
     total: int
     page: int
     pages: int
+    failed_count: int = 0
+    success_count: int = 0
 
 
 class ScanJobResponse(BaseModel):

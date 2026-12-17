@@ -15,7 +15,7 @@ from schemas import (
 router = APIRouter(prefix="/api", tags=["companies"])
 
 
-def _build_company_out(db: Session, company: Company) -> CompanyOut:
+def _build_company_out(db: Session, company: Company, viewer: User) -> CompanyOut:
     """Build CompanyOut with employee count from a Company model instance."""
     emp_count = db.query(User).filter(User.company_id == company.id).count()
     return CompanyOut(
@@ -24,7 +24,7 @@ def _build_company_out(db: Session, company: Company) -> CompanyOut:
         gstin=company.gstin,
         owner_id=company.owner_id,
         employee_count=emp_count,
-        webhook_url=company.webhook_url,
+        webhook_url=company.webhook_url if viewer.role == 'owner' and viewer.company_id == company.id else None,
     )
 
 
@@ -50,7 +50,7 @@ async def create_company(
     db.commit()
     db.refresh(company)
 
-    return _build_company_out(db, company)
+    return _build_company_out(db, company, current_user)
 
 
 @router.get("/companies", response_model=List[CompanyOut])
@@ -65,7 +65,7 @@ async def get_my_companies(
     if not company:
         return []
 
-    return [_build_company_out(db, company)]
+    return [_build_company_out(db, company, current_user)]
 
 
 @router.patch("/companies/me", response_model=CompanyOut)
@@ -93,7 +93,7 @@ async def update_my_company(
     db.commit()
     db.refresh(company)
 
-    return _build_company_out(db, company)
+    return _build_company_out(db, company, current_user)
 
 
 @router.post("/join-request", response_model=MessageResponse)

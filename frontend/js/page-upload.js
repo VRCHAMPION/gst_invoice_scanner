@@ -1,6 +1,6 @@
 // Team panel logic for upload page (owners only)
-(function () {
-    const _user = getCurrentUser();
+(async function () {
+    const _user = await window.authReady;
     if (_user && _user.role === 'owner') {
         document.getElementById('teamPanel').style.display = 'block';
         loadTeamPanel();

@@ -14,6 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from database import init_db, ping_db
+from auth import ALLOWED_ORIGINS, IS_PRODUCTION, csrf_allowed
 from routers import auth, companies, invoices, analytics, vendors
 from routers.invoices import limiter  # one shared limiter for the whole app
 from schemas import HealthResponse
@@ -44,8 +45,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="GST Invoice Scanner API",
     version=APP_VERSION,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -64,14 +66,8 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
 # CORS - allow frontend origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://gst-invoice-scanner.vercel.app",
-        "https://gstinvoicescanner.netlify.app",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-        "http://localhost:5500",
-        "http://127.0.0.1:5500",
-    ],
+    allow_origins=sorted(ALLOWED_ORIGINS),
+    expose_headers=["X-CSRF-Token"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -83,6 +79,8 @@ async def request_id_middleware(request: Request, call_next):
     request_id = str(uuid.uuid4())
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(request_id=request_id)
+    if not csrf_allowed(request):
+        return JSONResponse(status_code=403, content={"detail": "CSRF validation failed"})
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     return response
@@ -108,6 +106,6 @@ async def health_check():
 
 @app.get("/", tags=["system"])
 async def root():
-    return {"message": "GST Invoice Scanner API", "version": APP_VERSION, "docs": "/docs"}
+    return {"message": "GST Invoice Scanner API", "version": APP_VERSION, **({} if IS_PRODUCTION else {"docs": "/docs"})}
 
 

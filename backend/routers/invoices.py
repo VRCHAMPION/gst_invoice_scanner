@@ -13,9 +13,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 import asyncio
 import concurrent.futures
+import os
+from threading import BoundedSemaphore
 
 # Executor with 1 worker to prevent OOM / CPU starvation on the free tier
-ocr_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+OCR_CONCURRENT = 1  # free-tier memory budget
+OCR_MAX_QUEUED = max(0, min(10, int(os.getenv("OCR_MAX_QUEUED", "2"))))
+ocr_executor = concurrent.futures.ThreadPoolExecutor(max_workers=OCR_CONCURRENT)
+ocr_slots = BoundedSemaphore(OCR_CONCURRENT + OCR_MAX_QUEUED)
+
+
+def reserve_ocr_slot():
+    if not ocr_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="OCR queue is full; retry later",
+                            headers={"Retry-After": "30"})
 
 from auth import get_current_user
 from database import get_db
@@ -31,7 +42,7 @@ from schemas import (
     ScanJobResponse,
     ScanStatusResponse,
 )
-from services.invoice_service import process_invoice_background, trigger_webhook
+from services.invoice_service import process_invoice_background, trigger_webhook, _create_or_update_vendor
 from validator import calculate_health_score, GSTIN_REGEX
 from routers.analytics import invalidate_company_cache
 from slowapi import Limiter
@@ -191,40 +202,38 @@ async def scan_invoice(
     if file.size and file.size > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File size exceeds 10MB limit")
 
-    contents = await file.read(10 * 1024 * 1024 + 1)
-    await file.close()
-    signatures = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
-    signature = signatures.get(file.content_type or "")
-    if not signature or not contents.startswith(signature):
-        raise HTTPException(status_code=415, detail="Unsupported or invalid file type")
-    if len(contents) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Payload too large")
+    reserve_ocr_slot()
+    handed_off = False
+    try:
+        contents = await file.read(10 * 1024 * 1024 + 1)
+        signatures = {"application/pdf": b"%PDF-", "image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
+        content_type = file.content_type or ""
+        signature = signatures.get(content_type)
+        if not signature or not contents.startswith(signature):
+            raise HTTPException(status_code=415, detail="Unsupported or invalid file type")
+        if len(contents) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Payload too large")
+        job_id = str(uuid.uuid4())
+        user_id, company_id = current_user.id, current_user.company_id
+        placeholder = Invoice(job_id=job_id, original_filename=clean_upload_filename(file.filename),
+                              company_id=company_id, uploaded_by=user_id, status="PROCESSING", raw_json={})
+        db.add(placeholder)
+        db.commit()
 
-    job_id = str(uuid.uuid4())
-    original_filename = clean_upload_filename(file.filename)
+        def run_ocr_safe():
+            try:
+                process_invoice_background(job_id, contents, content_type, user_id, company_id)
+            finally:
+                ocr_slots.release()
 
-    placeholder = Invoice(
-        job_id=job_id,
-        original_filename=original_filename,
-        company_id=current_user.company_id,
-        uploaded_by=current_user.id,
-        status="PROCESSING",
-        raw_json={},
-    )
-    db.add(placeholder)
-    db.commit()
-
-    async def run_ocr_safe():
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            ocr_executor,
-            process_invoice_background,
-            job_id, contents, file.content_type,
-            current_user.id, current_user.company_id
-        )
-
-    background_tasks.add_task(run_ocr_safe)
-    return ScanJobResponse(job_id=job_id, status="processing")
+        # Submit immediately; queued jobs and running jobs both own a slot.
+        ocr_executor.submit(run_ocr_safe)
+        handed_off = True
+        return ScanJobResponse(job_id=job_id, status="processing")
+    finally:
+        if not handed_off:
+            ocr_slots.release()
+        await file.close()
 
 
 @router.get("/scan/status/{job_id}", response_model=ScanStatusResponse)
@@ -313,6 +322,8 @@ async def get_invoices(
     vendor: Optional[str] = None,
     amount_min: Optional[Decimal] = None,
     amount_max: Optional[Decimal] = None,
+    sort: str = 'created_at',
+    descending: bool = True,
 ):
     """Get paginated invoice list with search and filters."""
     if not current_user.company_id:
@@ -350,12 +361,21 @@ async def get_invoices(
     if amount_max is not None:
         base = base.filter(Invoice.total <= amount_max)
 
-    total = base.count()
-    invoices = base.order_by(Invoice.created_at.desc()).offset(offset).limit(limit).all()
+    from sqlalchemy import func
+    counts = dict(base.with_entities(Invoice.status, func.count(Invoice.id)).group_by(Invoice.status).all())
+    total = sum(counts.values())
+    columns = {key: getattr(Invoice, key) for key in ("id", "seller_name", "total", "status", "invoice_date", "created_at")}
+    if sort not in columns:
+        raise HTTPException(status_code=422, detail="Invalid sort column")
+    column = columns[sort]
+    order = column.desc() if descending else column.asc()
+    invoices = base.order_by(order, Invoice.id.desc()).offset(offset).limit(limit).all()
 
     return PaginatedInvoices(
         items=[InvoiceListItem.model_validate(inv) for inv in invoices],
         total=total,
+        failed_count=counts.get('FAILED', 0),
+        success_count=sum(counts.get(s, 0) for s in ('SUCCESS', 'APPROVED', 'PENDING_REVIEW')),
         page=page,
         pages=ceil(total / limit) if total > 0 else 0,
     )
@@ -455,6 +475,25 @@ async def get_invoice(
     return data
 
 
+def refresh_duplicate_flag(db, invoice):
+    existing = find_duplicate(db, invoice.company_id, invoice.invoice_number,
+                              invoice.seller_gstin, invoice.invoice_date, exclude_id=invoice.id)
+    raw = dict(invoice.raw_json or {})
+    invoice.is_duplicate = str(existing.id) if existing else None
+    if existing:
+        raw["review_reason"] = "DUPLICATE"
+        raw["_duplicate_info"] = {"original_invoice_id": str(existing.id), "message": "Matching invoice already exists"}
+    else:
+        raw.pop("_duplicate_info", None)
+        raw.pop("_user_accepted_duplicate", None)
+        if raw.get("review_reason") == "DUPLICATE":
+            raw.pop("review_reason", None)
+        if (invoice.error_message or "").startswith("Duplicate invoice"):
+            invoice.error_message = None
+    invoice.raw_json = raw
+    return existing
+
+
 @router.patch("/invoices/{invoice_id}", response_model=MessageResponse)
 async def update_invoice(
     invoice_id: str,
@@ -472,13 +511,22 @@ async def update_invoice(
         )
 
     update_data = req.model_dump(exclude_unset=True)
+    for key in ("seller_gstin", "buyer_gstin"):
+        if key in update_data and update_data[key] is not None:
+            update_data[key] = update_data[key].strip().upper() or None
+    if "invoice_date" in update_data:
+        update_data["invoice_date"] = normalise_date(update_data["invoice_date"]) or update_data["invoice_date"]
     for field_name, value in update_data.items():
         setattr(invoice, field_name, value)
 
     raw = dict(invoice.raw_json or {})
-    raw.update(req.model_dump(mode="json", exclude_unset=True))
+    raw.update({key: str(value) if isinstance(value, Decimal) else value for key, value in update_data.items()})
     invoice.raw_json = raw
     invoice.manually_verified = "true"
+    db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
+    refresh_duplicate_flag(db, invoice)
+    if {'seller_gstin', 'seller_name'} & update_data.keys():
+        _create_or_update_vendor(db, invoice.company_id, invoice.seller_gstin, invoice.seller_name, commit=False)
 
     db.commit()
     return MessageResponse(message="Invoice updated successfully")
@@ -570,12 +618,41 @@ async def export_invoice(
     )
 
 
+class ApprovalRequest(BaseModel):
+    override_reason: Optional[str] = Field(default=None, min_length=1, max_length=500)
+
+
+def approval_validation_errors(invoice, company):
+    data = dict(invoice.raw_json or {})
+    for key in ("invoice_number", "invoice_date", "seller_name", "seller_gstin",
+                "buyer_name", "buyer_gstin", "subtotal", "cgst", "sgst", "igst", "total"):
+        data[key] = getattr(invoice, key)
+    errors = list(calculate_health_score(data)["issues"])
+    if company and company.gstin and company.gstin not in (invoice.seller_gstin, invoice.buyer_gstin):
+        errors.append("Workspace GSTIN matches neither invoice party")
+    return errors
+
+
+def enforce_approval_checks(invoice, current_user, errors, req):
+    reason = (req.override_reason or "").strip() if req else ""
+    if reason and current_user.role != "owner":
+        raise HTTPException(status_code=403, detail="Only owners can override validation")
+    if errors and not reason:
+        raise HTTPException(status_code=409, detail={"message": "Invoice validation failed",
+                                                    "issues": errors, "owner_override_required": True})
+    if errors:
+        invoice.raw_json = {**(invoice.raw_json or {}), "approval_override": {
+            "reason": reason, "issues": errors, "user_id": str(current_user.id),
+            "at": datetime.utcnow().isoformat() + "Z"}}
+
+
 @router.post("/invoices/{invoice_id}/approve", response_model=MessageResponse)
 async def approve_invoice(
     invoice_id: str,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    req: Optional[ApprovalRequest] = None,
 ):
     """Approve a pending invoice."""
     invoice = _get_authorized_invoice(invoice_id, current_user, db)
@@ -586,12 +663,19 @@ async def approve_invoice(
             detail=f"Cannot approve invoice with status: {invoice.status}. Only PENDING_REVIEW invoices can be approved.",
         )
 
+    company = db.query(Company).filter(Company.id == current_user.company_id).with_for_update().first()
+    errors = approval_validation_errors(invoice, company)
+    if refresh_duplicate_flag(db, invoice):
+        errors.append("Duplicate invoice: matching seller, invoice number and financial year")
+    enforce_approval_checks(invoice, current_user, errors, req)
+
     invoice.status = "APPROVED"
     invoice.approval_status = "approved"
     invoice.approved_by = current_user.id
     invoice.approved_at = datetime.utcnow()
 
     if invoice.seller_gstin:
+        _create_or_update_vendor(db, invoice.company_id, invoice.seller_gstin, invoice.seller_name, commit=False)
         vendor = db.query(Vendor).filter(
             Vendor.company_id == current_user.company_id,
             Vendor.gstin == invoice.seller_gstin.upper()
@@ -600,8 +684,6 @@ async def approve_invoice(
             vendor.total_invoices += 1
             vendor.total_amount += (invoice.total or Decimal(0))
 
-    from models import Company
-    company = db.query(Company).filter(Company.id == current_user.company_id).first()
     if company and company.webhook_url:
         payload = dict(invoice.raw_json or {})
         payload["id"] = str(invoice.id)

@@ -125,7 +125,7 @@ async def trigger_webhook(webhook_url: str, payload: dict) -> None:
         log.error("webhook_unexpected_failure", url=webhook_url, error=str(e))
 
 
-def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, seller_name: str) -> None:
+def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, seller_name: str, *, commit: bool = True) -> None:
     """Create or update vendor record from invoice data."""
     from models import Vendor
     
@@ -144,7 +144,10 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
         # Update existing vendor name if it changed
         if seller_name and vendor.name != seller_name:
             vendor.name = seller_name
-            db.commit()
+            if commit:
+                db.commit()
+            else:
+                db.flush()
     else:
         # Create new vendor
         vendor = Vendor(
@@ -155,7 +158,10 @@ def _create_or_update_vendor(db, company_id: uuid.UUID, seller_gstin: str, selle
             total_amount=0.0
         )
         db.add(vendor)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         log.info("vendor_created", gstin=seller_gstin, name=seller_name)
 
 

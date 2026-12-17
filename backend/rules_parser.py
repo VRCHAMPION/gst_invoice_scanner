@@ -48,9 +48,32 @@ def _amount(line, anchor):
     return str(amount) if amount is not None else None
 
 
+def extract_invoice_date(lines):
+    # Prefer explicit invoice dates regardless of document order.
+    explicit = re.compile(DATE.pattern.replace(r"(?:invoice\s+)?", r"invoice\s+"), re.I)
+    for line in lines:
+        for match in explicit.finditer(line):
+            value = normalise_date(match.group(1))
+            if value:
+                return value
+    # Accept only a standalone Date label or Date following an invoice/bill number.
+    # Do not match arbitrary "... Date" labels (due, delivery, order, payment, etc.).
+    generic = re.compile(DATE.pattern.replace(r"(?:invoice\s+)?", ""), re.I)
+    for line in lines:
+        for match in generic.finditer(line):
+            prefix = line[:match.start()].strip(" |")
+            if prefix and not re.fullmatch(r"(?:invoice|bill)\s*(?:no\.?|number|#)\s*[:#\-]?\s*[A-Z0-9][A-Z0-9/_\-]*", prefix, re.I):
+                continue
+            value = normalise_date(match.group(1))
+            if value:
+                return value
+    return None
+
+
 def parse_header(text):
     result = dict.fromkeys(FIELDS)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    result["invoice_date"] = extract_invoice_date(lines)
     role = None
     # Unlabelled supplier masthead: first non-heading line before first GSTIN.
     for line in lines:
@@ -97,10 +120,6 @@ def parse_header(text):
         match = re.search(r"\b(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number))\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/_\-]*)", line, re.I)
         if match:
             result["invoice_number"] = match.group(1)
-        if not result["invoice_date"]:
-            match = DATE.search(line)
-            if match:
-                result["invoice_date"] = normalise_date(match.group(1))
         for key, anchor in ANCHORS.items():
             val = _amount(line.replace(" | ", " "), anchor)
             if val is not None:
